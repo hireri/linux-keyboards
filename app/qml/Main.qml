@@ -5,12 +5,12 @@ import QtQuick.Dialogs
 
 ApplicationWindow {
     id: win
-    width: 1140
-    height: 620
+    width: 1160
+    height: 640
     minimumWidth: 920
     minimumHeight: 540
     visible: true
-    title: bridge.deviceName + " · Linux Keyboards"
+    title: bridge.hasDevice ? (bridge.deviceName + " · Linux Keyboards") : "Linux Keyboards"
     color: palette.window
 
     // ------------------------------------------------------------------ state
@@ -28,8 +28,11 @@ ApplicationWindow {
     property int speed: 3
     property int direction: 0
     property bool colorful: false
+    property bool eyedropperMode: false
+    property bool initialProbeDone: false
+    property bool restoringState: false
 
-    // Dynamic tabs derived from active device capabilities: each item is { key: "perkey"|"effects"|"keymap", title }
+    // Dynamic tabs derived from active device capabilities
     property var availableTabs: {
         var t = [];
         if (bridge.hasPerKeyRgb) t.push({ key: "perkey", title: "Per-key" });
@@ -65,7 +68,7 @@ ApplicationWindow {
     function mix(a, b, t) { return Qt.rgba(a.r + (b.r - a.r) * t, a.g + (b.g - a.g) * t, a.b + (b.b - a.b) * t, 1); }
 
     // Active effect metadata from effectsModel
-    property var currentEffectObj: ({ isOff: false, alwaysRainbow: false, usesSpeed: true, usesDirection: false, isReactive: false })
+    property var currentEffectObj: ({ isOff: false, alwaysRainbow: false, usesSpeed: true, usesDirection: false, isReactive: false, hasPreview: true })
     readonly property bool fxIsOff: !!currentEffectObj.isOff
     readonly property bool fxAlwaysRainbow: !!currentEffectObj.alwaysRainbow
     readonly property bool fxIsRainbow: fxAlwaysRainbow || win.colorful
@@ -73,6 +76,7 @@ ApplicationWindow {
     readonly property bool fxUsesSpeed: !!currentEffectObj.usesSpeed
     readonly property bool fxUsesDirection: !!currentEffectObj.usesDirection
     readonly property bool fxIsReactive: !!currentEffectObj.isReactive
+    readonly property bool fxHasPreview: currentEffectObj.hasPreview !== false
 
     // ------------------------------------------------------------------ helpers
     function hexOf(c) {
@@ -83,6 +87,45 @@ ApplicationWindow {
         win.toastText = msg;
         win.toastError = !!isErr;
         toastTimer.restart();
+    }
+    function currentUiState() {
+        return {
+            mode: win.activeMode,
+            brush: win.brush,
+            effectColor: win.effectColor,
+            brightness: win.brightness,
+            effectId: win.effectId,
+            speed: win.speed,
+            direction: win.direction,
+            colorful: win.colorful
+        };
+    }
+    function applyUiState(st) {
+        if (!st) return;
+        win.restoringState = true;
+        if (st.brush !== undefined) win.brush = st.brush;
+        if (st.effectColor !== undefined) win.effectColor = st.effectColor;
+        if (st.brightness !== undefined) win.brightness = st.brightness;
+        if (st.effectId !== undefined) win.effectId = st.effectId;
+        if (st.speed !== undefined) win.speed = st.speed;
+        if (st.direction !== undefined) win.direction = st.direction;
+        if (st.colorful !== undefined) win.colorful = !!st.colorful;
+        if (st.mode !== undefined) {
+            for (var i = 0; i < win.availableTabs.length; i++) {
+                if (win.availableTabs[i].key === st.mode) {
+                    win.tab = i;
+                    break;
+                }
+            }
+        }
+        win.restoringState = false;
+        syncCurrentEffectObj();
+        syncEffectPreview();
+    }
+    function scheduleSessionSave() {
+        if (!win.restoringState && bridge.hasDevice && bridge.restoreSession) {
+            sessionSaveTimer.restart();
+        }
     }
 
     property var keyLayout: []
@@ -95,6 +138,13 @@ ApplicationWindow {
 
     function paint(i) { if (i >= 0 && keyColors[i] !== brush) bridge.setColor(i, brush); }
     function erase(i) { if (i >= 0 && keyColors[i] !== "#000000") bridge.setColor(i, "#000000"); }
+    function eyedrop(i) {
+        if (i >= 0 && i < keyColors.length && keyColors[i]) {
+            win.brush = keyColors[i];
+            win.eyedropperMode = false;
+            showToast("Picked " + keyColors[i], false);
+        }
+    }
     function syncEffectPreview() {
         bridge.setEffectPreview(win.effectId, win.effectColor, win.speed, win.direction, win.colorful);
     }
@@ -104,7 +154,8 @@ ApplicationWindow {
             if (e.id === win.effectId) {
                 win.currentEffectObj = {
                     isOff: e.isOff, alwaysRainbow: e.alwaysRainbow,
-                    usesSpeed: e.usesSpeed, usesDirection: e.usesDirection, isReactive: e.isReactive
+                    usesSpeed: e.usesSpeed, usesDirection: e.usesDirection,
+                    isReactive: e.isReactive, hasPreview: e.hasPreview
                 };
                 if (effectBox.currentIndex !== i) effectBox.currentIndex = i;
                 return;
@@ -135,31 +186,58 @@ ApplicationWindow {
 
         if (win.tab >= win.availableTabs.length) win.tab = 0;
         win.selectedKeyIndex = -1;
-        if (bridge.hasKeymap) bridge.readKeymapLayer(win.currentLayer);
+
+        if (bridge.hasDevice && bridge.restoreSession) {
+            var sess = bridge.loadSessionState();
+            if (sess && Object.keys(sess).length > 0) applyUiState(sess);
+        }
+
+        if (bridge.hasKeymap && !bridge.isOfflinePreview) bridge.readKeymapLayer(win.currentLayer);
+        bridge.previewActive = bridge.hasDevice && (win.activeMode === "effects");
         syncEffectPreview();
     }
 
     onActiveModeChanged: {
-        bridge.previewActive = (win.activeMode === "effects");
+        win.eyedropperMode = false;
+        bridge.previewActive = bridge.hasDevice && (win.activeMode === "effects");
         if (win.activeMode === "effects") syncEffectPreview();
-        if (win.activeMode === "keymap" && bridge.hasKeymap) bridge.readKeymapLayer(win.currentLayer);
+        if (win.activeMode === "keymap" && bridge.hasKeymap && !bridge.isOfflinePreview) bridge.readKeymapLayer(win.currentLayer);
+        scheduleSessionSave();
     }
-    onEffectIdChanged: { syncCurrentEffectObj(); syncEffectPreview(); }
-    onEffectColorChanged: syncEffectPreview()
-    onSpeedChanged: syncEffectPreview()
-    onDirectionChanged: syncEffectPreview()
-    onColorfulChanged: syncEffectPreview()
+    onEffectIdChanged: { syncCurrentEffectObj(); syncEffectPreview(); scheduleSessionSave(); }
+    onEffectColorChanged: { syncEffectPreview(); scheduleSessionSave(); }
+    onSpeedChanged: { syncEffectPreview(); scheduleSessionSave(); }
+    onDirectionChanged: { syncEffectPreview(); scheduleSessionSave(); }
+    onColorfulChanged: { syncEffectPreview(); scheduleSessionSave(); }
+    onBrightnessChanged: scheduleSessionSave()
+    onBrushChanged: scheduleSessionSave()
+    onClosing: {
+        if (bridge.hasDevice && bridge.restoreSession) {
+            bridge.saveSessionState(win.currentUiState());
+        }
+    }
+
+    // Global keyboard shortcuts
+    Shortcut { sequences: [StandardKey.Undo]; enabled: bridge.hasDevice && win.activeMode === "perkey" && bridge.canUndo; onActivated: bridge.undo() }
+    Shortcut { sequences: [StandardKey.Redo, "Ctrl+Y"]; enabled: bridge.hasDevice && win.activeMode === "perkey" && bridge.canRedo; onActivated: bridge.redo() }
+    Shortcut { sequence: "Ctrl+,"; onActivated: settingsDialog.open() }
 
     ListModel { id: effectsModel }
 
     Timer { id: toastTimer; interval: 2800; onTriggered: win.toastText = "" }
+    Timer { id: sessionSaveTimer; interval: 450; onTriggered: bridge.saveSessionState(win.currentUiState()) }
     NumberAnimation { id: mixAnim; target: artKb; property: "mixT"; from: 0; to: 1; duration: 200; easing.type: Easing.OutCubic }
 
     Connections {
         target: bridge
         function onDeviceChanged() { win.reloadDeviceData(); }
-        function onColorsReset(list) { win.keyColors = list; }
-        function onColorChanged(index, hex) { var c = win.keyColors.slice(); c[index] = hex; win.keyColors = c; }
+        function onColorsReset(list) { win.keyColors = list; win.scheduleSessionSave(); }
+        function onColorChanged(index, hex) {
+            var c = win.keyColors.slice();
+            c[index] = hex;
+            win.keyColors = c;
+            win.scheduleSessionSave();
+        }
         function onLutChanged() { if (!artKb.previewMode) mixAnim.restart(); }
         function onBusyChanged(b) { win.busy = b; }
         function onTransportChanged(kind, bat) {
@@ -170,26 +248,107 @@ ApplicationWindow {
             if (layer === win.currentLayer) win.keymapLabels = labels;
         }
         function onJobDone(op, ok, msg) {
-            if (op !== "probe" || !ok) showToast(msg, !ok);
+            if (op === "probe") win.initialProbeDone = true;
+            if (op !== "probe" || (!ok && bridge.hasDevice)) showToast(msg, !ok);
         }
     }
 
     Component.onCompleted: {
         win.allKeycodes = bridge.commonKeycodes();
-        reloadDeviceData();
         bridge.refresh();
     }
 
-    // ------------------------------------------------------------------ 2-column layout
+    // ------------------------------------------------------------------ Empty state (no keyboard connected)
+    Rectangle {
+        anchors.fill: parent
+        visible: !bridge.hasDevice
+        gradient: Gradient {
+            GradientStop { position: 0.0; color: win.colStageTop }
+            GradientStop { position: 1.0; color: win.colStageBot }
+        }
+
+        // Top-right settings button in empty state
+        ToolButton {
+            anchors.top: parent.top
+            anchors.right: parent.right
+            anchors.margins: 16
+            icon.name: "configure"
+            text: "Settings"
+            display: AbstractButton.TextBesideIcon
+            onClicked: settingsDialog.open()
+        }
+
+        ColumnLayout {
+            anchors.centerIn: parent
+            width: Math.min(parent.width - 80, 440)
+            spacing: 14
+
+            // Keyboard emblem
+            Rectangle {
+                Layout.alignment: Qt.AlignHCenter
+                width: 68; height: 68; radius: 18
+                color: win.alpha(win.colText, 0.06)
+                border.color: win.colBorderSoft
+                border.width: 1
+
+                ToolButton {
+                    anchors.centerIn: parent
+                    enabled: false
+                    icon.name: "input-keyboard"
+                    icon.width: 34; icon.height: 34
+                    opacity: 0.85
+                }
+            }
+
+            Label {
+                Layout.alignment: Qt.AlignHCenter
+                text: win.initialProbeDone ? "No keyboard detected" : "Scanning for keyboards…"
+                font.pixelSize: 20
+                font.bold: true
+            }
+
+            Label {
+                Layout.fillWidth: true
+                horizontalAlignment: Text.AlignHCenter
+                wrapMode: Text.WordWrap
+                color: win.colMuted
+                font.pixelSize: 13
+                text: "Connect a supported USB or 2.4 GHz keyboard (Galaxy 70 or QMK/VIA). If your board is already plugged in, check that udev permissions are installed."
+            }
+
+            RowLayout {
+                Layout.alignment: Qt.AlignHCenter
+                Layout.topMargin: 8
+                spacing: 10
+
+                Button {
+                    highlighted: true
+                    enabled: !win.busy
+                    icon.name: "view-refresh"
+                    text: win.busy ? "Scanning…" : "Scan again"
+                    onClicked: bridge.refresh()
+                }
+
+                Button {
+                    icon.name: "input-keyboard"
+                    text: "Preview Galaxy 70 offline"
+                    onClicked: bridge.openOfflineDevice("galaxy70")
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ 2-column studio layout
     RowLayout {
         anchors.fill: parent
+        visible: bridge.hasDevice
         spacing: 0
 
         // ============================================================ left control sidebar
         Rectangle {
-            Layout.preferredWidth: 320
-            Layout.minimumWidth: 320
-            Layout.maximumWidth: 320
+            Layout.preferredWidth: 332
+            Layout.minimumWidth: 332
+            Layout.maximumWidth: 332
             Layout.fillHeight: true
             color: win.colSidebar
 
@@ -197,50 +356,91 @@ ApplicationWindow {
                 anchors.fill: parent
                 spacing: 0
 
-                // ---- device identity + connection status
+                // ---- device identity + connection status + utility actions
                 ColumnLayout {
                     Layout.fillWidth: true
-                    Layout.margins: 20
-                    Layout.bottomMargin: 16
-                    spacing: 14
+                    Layout.margins: 18
+                    Layout.bottomMargin: 14
+                    spacing: 12
 
                     RowLayout {
                         Layout.fillWidth: true
-                        spacing: 10
+                        spacing: 6
 
                         Label {
                             text: bridge.deviceName
-                            font.pixelSize: 18
+                            font.pixelSize: 17
                             font.bold: true
                             elide: Text.ElideRight
                             Layout.fillWidth: true
                         }
 
-                        RowLayout {
-                            spacing: 6
-                            Rectangle {
-                                width: 8; height: 8; radius: 4
-                                color: win.busy ? "#ffcc00"
-                                     : win.transport === "wired" ? "#34c759"
-                                     : win.transport === "dongle" ? "#0a84ff" : "#ff453a"
-                            }
-                            Label {
-                                text: win.busy ? "Working…"
-                                    : win.transport === "wired" ? "USB"
-                                    : win.transport === "dongle" ? ("2.4 GHz" + (win.battery >= 0 ? " · " + win.battery + "%" : ""))
-                                    : "Offline"
-                                color: win.colMuted
-                                font.pixelSize: 12
-                            }
-                            ToolButton {
-                                visible: bridge.hasBattery
-                                text: "⟳"
-                                implicitWidth: 24; implicitHeight: 24
-                                padding: 0
-                                ToolTip.visible: hovered
-                                ToolTip.text: "Refresh battery"
-                                onClicked: bridge.readBattery()
-                            }
+                        ToolButton {
+                            icon.name: "documentinfo"
+                            implicitWidth: 28; implicitHeight: 28
+                            ToolTip.visible: hovered
+                            ToolTip.text: "Keyboard specs & info"
+                            onClicked: specsDialog.open()
+                        }
+
+                        ToolButton {
+                            icon.name: "configure"
+                            implicitWidth: 28; implicitHeight: 28
+                            ToolTip.visible: hovered
+                            ToolTip.text: "Settings (Ctrl+,)"
+                            onClicked: settingsDialog.open()
+                        }
+                    }
+
+                    // Status strip
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 7
+
+                        Rectangle {
+                            width: 8; height: 8; radius: 4
+                            color: win.busy ? "#ffcc00"
+                                 : win.transport === "wired" ? "#34c759"
+                                 : win.transport === "dongle" ? "#0a84ff"
+                                 : bridge.isOfflinePreview ? "#bf5af2" : "#ff453a"
+                        }
+                        Label {
+                            Layout.fillWidth: true
+                            text: win.busy ? "Working…"
+                                : win.transport === "wired" ? "USB wired"
+                                : win.transport === "dongle" ? ("2.4 GHz" + (win.battery >= 0 ? " · " + win.battery + "%" : ""))
+                                : bridge.isOfflinePreview ? "Offline preview"
+                                : "Disconnected"
+                            color: win.colMuted
+                            font.pixelSize: 12
+                            elide: Text.ElideRight
+                        }
+                        ToolButton {
+                            visible: bridge.hasBattery && !bridge.isOfflinePreview
+                            icon.name: "view-refresh"
+                            implicitWidth: 24; implicitHeight: 24
+                            padding: 0
+                            ToolTip.visible: hovered
+                            ToolTip.text: "Refresh battery"
+                            onClicked: bridge.readBattery()
+                        }
+                        ToolButton {
+                            visible: bridge.isOfflinePreview
+                            icon.name: "view-refresh"
+                            implicitWidth: 24; implicitHeight: 24
+                            padding: 0
+                            ToolTip.visible: hovered
+                            ToolTip.text: "Scan for hardware"
+                            onClicked: bridge.refresh()
+                        }
+                        ToolButton {
+                            visible: bridge.isOfflinePreview
+                            icon.name: "window-close"
+                            implicitWidth: 24; implicitHeight: 24
+                            padding: 0
+                            ToolTip.visible: hovered
+                            ToolTip.text: "Close offline preview"
+                            onClicked: bridge.closeOfflineDevice()
                         }
                     }
 
@@ -268,13 +468,71 @@ ApplicationWindow {
                 Item {
                     Layout.fillWidth: true
                     Layout.fillHeight: true
-                    Layout.margins: 20
+                    Layout.margins: 18
 
                     // ---- Mode: Per-key
                     ColumnLayout {
                         anchors.fill: parent
                         visible: win.activeMode === "perkey"
-                        spacing: 14
+                        spacing: 12
+
+                        // Named profiles row
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 6
+
+                            ComboBox {
+                                id: profileBox
+                                Layout.fillWidth: true
+                                model: bridge.profileNames.length > 0 ? bridge.profileNames : ["No saved profiles"]
+                                enabled: bridge.profileNames.length > 0
+                                currentIndex: {
+                                    var idx = bridge.profileNames.indexOf(bridge.activeProfile);
+                                    return idx >= 0 ? idx : 0;
+                                }
+                                onActivated: (idx) => {
+                                    if (idx >= 0 && idx < bridge.profileNames.length) {
+                                        var name = bridge.profileNames[idx];
+                                        var st = bridge.loadProfile(name);
+                                        win.applyUiState(st);
+                                        showToast("Loaded profile \"" + name + "\"", false);
+                                    }
+                                }
+                            }
+                            ToolButton {
+                                icon.name: "document-save"
+                                implicitWidth: 30; implicitHeight: 30
+                                enabled: bridge.activeProfile.length > 0
+                                ToolTip.visible: hovered
+                                ToolTip.text: "Update \"" + bridge.activeProfile + "\""
+                                onClicked: {
+                                    bridge.saveProfile(bridge.activeProfile, win.currentUiState());
+                                    showToast("Saved profile \"" + bridge.activeProfile + "\"", false);
+                                }
+                            }
+                            ToolButton {
+                                icon.name: "list-add"
+                                implicitWidth: 30; implicitHeight: 30
+                                ToolTip.visible: hovered
+                                ToolTip.text: "Save as new profile…"
+                                onClicked: {
+                                    profileNameInput.text = "";
+                                    saveProfileDialog.open();
+                                }
+                            }
+                            ToolButton {
+                                icon.name: "edit-delete"
+                                implicitWidth: 30; implicitHeight: 30
+                                enabled: bridge.activeProfile.length > 0
+                                ToolTip.visible: hovered
+                                ToolTip.text: "Delete profile"
+                                onClicked: {
+                                    var delName = bridge.activeProfile;
+                                    bridge.deleteProfile(delName);
+                                    showToast("Deleted profile \"" + delName + "\"", false);
+                                }
+                            }
+                        }
 
                         GridLayout {
                             Layout.fillWidth: true
@@ -285,10 +543,10 @@ ApplicationWindow {
                                 model: win.swatches
                                 delegate: Item {
                                     Layout.fillWidth: true
-                                    implicitHeight: 34
+                                    implicitHeight: 32
                                     Rectangle {
                                         anchors.centerIn: parent
-                                        width: 32; height: 32; radius: 16
+                                        width: 30; height: 30; radius: 15
                                         color: modelData
                                         readonly property bool selected: win.brush.toLowerCase() === modelData.toLowerCase()
                                         border.width: selected ? 3 : 1
@@ -297,7 +555,7 @@ ApplicationWindow {
                                         MouseArea {
                                             anchors.fill: parent
                                             cursorShape: Qt.PointingHandCursor
-                                            onClicked: win.brush = modelData
+                                            onClicked: { win.eyedropperMode = false; win.brush = modelData; }
                                         }
                                     }
                                 }
@@ -306,7 +564,7 @@ ApplicationWindow {
 
                         RowLayout {
                             Layout.fillWidth: true
-                            spacing: 8
+                            spacing: 6
                             Rectangle {
                                 width: 28; height: 28; radius: 6
                                 color: win.brush
@@ -321,9 +579,49 @@ ApplicationWindow {
                                 validator: RegularExpressionValidator { regularExpression: /^#?[0-9a-fA-F]{6}$/ }
                                 onEditingFinished: if (acceptableInput) win.brush = (text.charAt(0) === "#" ? text : "#" + text).toLowerCase()
                             }
+                            ToolButton {
+                                icon.name: "color-picker"
+                                checkable: true
+                                checked: win.eyedropperMode
+                                implicitWidth: 30; implicitHeight: 30
+                                ToolTip.visible: hovered
+                                ToolTip.text: "Eyedropper (or Alt+Click any key)"
+                                onClicked: win.eyedropperMode = checked
+                            }
                             Button {
                                 text: "Pick…"
                                 onClicked: { picker.selectedColor = win.brush; picker.open() }
+                            }
+                        }
+
+                        // Painting tools: Undo, Redo, Desktop Accent
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 6
+                            ToolButton {
+                                icon.name: "edit-undo"
+                                enabled: bridge.canUndo
+                                ToolTip.visible: hovered
+                                ToolTip.text: "Undo (Ctrl+Z)"
+                                onClicked: bridge.undo()
+                            }
+                            ToolButton {
+                                icon.name: "edit-redo"
+                                enabled: bridge.canRedo
+                                ToolTip.visible: hovered
+                                ToolTip.text: "Redo (Ctrl+Y)"
+                                onClicked: bridge.redo()
+                            }
+                            Item { Layout.fillWidth: true }
+                            Button {
+                                icon.name: "color-management"
+                                text: "Theme accent"
+                                ToolTip.visible: hovered
+                                ToolTip.text: "Set brush to active desktop accent (" + win.hexOf(win.colAccent) + ")"
+                                onClicked: {
+                                    win.eyedropperMode = false;
+                                    win.brush = win.hexOf(win.colAccent);
+                                }
                             }
                         }
 
@@ -332,11 +630,13 @@ ApplicationWindow {
                             spacing: 8
                             Button {
                                 Layout.fillWidth: true
+                                icon.name: "format-fill-color"
                                 text: "Fill all"
                                 onClicked: bridge.fillAll(win.brush)
                             }
                             Button {
                                 Layout.fillWidth: true
+                                icon.name: "edit-clear"
                                 text: "Clear"
                                 onClicked: bridge.fillAll("#000000")
                             }
@@ -486,6 +786,17 @@ ApplicationWindow {
                             }
                         }
 
+                        Label {
+                            visible: !win.fxHasPreview || !bridge.livePreviewEnabled
+                            Layout.fillWidth: true
+                            wrapMode: Text.WordWrap
+                            color: win.colMuted
+                            font.pixelSize: 12
+                            text: !bridge.livePreviewEnabled
+                                ? "Live effect previews are paused in Settings."
+                                : "Live preview is unavailable for this firmware effect."
+                        }
+
                         Item { Layout.fillHeight: true }
                     }
 
@@ -534,7 +845,7 @@ ApplicationWindow {
                                     delegate: Button {
                                         visible: win.keycodeFilter.length === 0 || modelData.label.toLowerCase().indexOf(win.keycodeFilter) >= 0
                                         text: modelData.label
-                                        enabled: win.selectedKeyIndex >= 0 && !win.busy
+                                        enabled: win.selectedKeyIndex >= 0 && !win.busy && !bridge.isOfflinePreview
                                         implicitHeight: 30
                                         onClicked: bridge.setKeycode(win.currentLayer, win.selectedKeyIndex, modelData.code)
                                     }
@@ -554,8 +865,8 @@ ApplicationWindow {
 
                 ColumnLayout {
                     Layout.fillWidth: true
-                    Layout.margins: 20
-                    Layout.topMargin: 14
+                    Layout.margins: 18
+                    Layout.topMargin: 12
                     spacing: 10
                     visible: win.activeMode !== "keymap"
 
@@ -583,14 +894,11 @@ ApplicationWindow {
                         Layout.fillWidth: true
                         implicitHeight: 38
                         highlighted: true
-                        enabled: !win.busy && !(win.activeMode === "effects" && win.transport === "dongle")
-                        contentItem: Label {
-                            text: (win.activeMode === "effects" && win.transport === "dongle") ? "USB cable required" : "Apply"
-                            color: parent.enabled ? win.colOnAccent : win.colMuted
-                            font.bold: true
-                            horizontalAlignment: Text.AlignHCenter
-                            verticalAlignment: Text.AlignVCenter
-                        }
+                        icon.name: "dialog-ok-apply"
+                        enabled: !win.busy && !bridge.isOfflinePreview && !(win.activeMode === "effects" && win.transport === "dongle")
+                        text: bridge.isOfflinePreview ? "Offline preview"
+                            : (win.activeMode === "effects" && win.transport === "dongle") ? "USB cable required"
+                            : "Apply"
                         onClicked: {
                             if (win.activeMode === "perkey") bridge.applyPerKey(win.brightness);
                             else bridge.applyEffect(win.effectId, win.effectColor, win.brightness, win.speed, win.direction, win.colorful);
@@ -600,8 +908,9 @@ ApplicationWindow {
                     Button {
                         Layout.fillWidth: true
                         visible: win.activeMode === "perkey" && bridge.hasReadBack
+                        icon.name: "download"
                         text: "Read from keyboard"
-                        enabled: !win.busy && win.transport !== "dongle"
+                        enabled: !win.busy && !bridge.isOfflinePreview && win.transport !== "dongle"
                         ToolTip.visible: hovered && !enabled
                         ToolTip.text: "Requires USB cable"
                         onClicked: bridge.readKeys()
@@ -626,7 +935,7 @@ ApplicationWindow {
                 GradientStop { position: 1.0; color: win.colStageBot }
             }
 
-            // High-fidelity art-pack renderer (when an art pack is installed/bundled)
+            // High-fidelity art-pack renderer (when an art pack is installed)
             ArtKeyboard {
                 id: artKb
                 visible: bridge.hasArtPack
@@ -645,6 +954,8 @@ ApplicationWindow {
                 slots: win.keySlots
                 brightness: win.brightness
                 previewMode: win.activeMode === "effects"
+                keymapMode: win.activeMode === "keymap"
+                eyedropperMode: win.eyedropperMode
                 mixT: 1.0
                 lutSource: "image://galaxy70/lut?v=" + bridge.lutVersion
                 lutPrevSource: "image://galaxy70/lutprev?v=" + bridge.lutPrevVersion
@@ -652,9 +963,12 @@ ApplicationWindow {
                 lightmapSource: "image://galaxy70/lightmap?v=" + bridge.lutVersion
                 lightmapPrevSource: "image://galaxy70/lightmapprev?v=" + bridge.lutPrevVersion
                 previewLightmapSource: "image://galaxy70/previewlightmap?v=" + bridge.previewLutVersion
+                onStrokeStarted: bridge.beginStroke()
                 onPaintRequested: (index) => win.paint(index)
                 onEraseRequested: (index) => win.erase(index)
+                onEyedropRequested: (index) => win.eyedrop(index)
                 onKeyTriggered: (index) => bridge.triggerPreviewKey(index)
+                onKeySelected: (index) => win.selectedKeyIndex = index
                 onHoverIndexChanged: if (visible) win.hoveredKey = hoverIndex
             }
 
@@ -674,21 +988,25 @@ ApplicationWindow {
                 brightness: win.brightness
                 previewMode: win.activeMode === "effects"
                 keymapMode: win.activeMode === "keymap"
+                eyedropperMode: win.eyedropperMode
+                onStrokeStarted: bridge.beginStroke()
                 onPaintRequested: (index) => win.paint(index)
                 onEraseRequested: (index) => win.erase(index)
+                onEyedropRequested: (index) => win.eyedrop(index)
                 onKeyTriggered: (index) => bridge.triggerPreviewKey(index)
                 onKeySelected: (index) => win.selectedKeyIndex = index
                 onHoverIndexChanged: if (visible) win.hoveredKey = hoverIndex
             }
 
-            // Quiet hover readout / transient toast below the keyboard (no box/border; keeps text during fade-out)
+            // Quiet hover readout / transient toast below the keyboard
             RowLayout {
                 id: stageReadout
                 readonly property bool showToastNow: win.toastText.length > 0
-                readonly property bool showHoverNow: !showToastNow && win.activeMode === "perkey" && win.hoveredKey >= 0
+                readonly property bool showEyedropNow: !showToastNow && win.activeMode === "perkey" && win.eyedropperMode
+                readonly property bool showHoverNow: !showToastNow && !showEyedropNow && win.activeMode === "perkey" && win.hoveredKey >= 0
                 readonly property bool showReactiveNow: !showToastNow && win.activeMode === "effects" && win.fxIsReactive
                 readonly property bool showKeymapNow: !showToastNow && win.activeMode === "keymap" && win.selectedKeyIndex >= 0
-                readonly property bool active: showToastNow || showHoverNow || showReactiveNow || showKeymapNow
+                readonly property bool active: showToastNow || showEyedropNow || showHoverNow || showReactiveNow || showKeymapNow
 
                 property string cachedText: ""
                 property color cachedSwatch: "transparent"
@@ -702,6 +1020,14 @@ ApplicationWindow {
                         cachedHasSwatch = false;
                         cachedIsToast = true;
                         cachedIsError = win.toastError;
+                    } else if (win.activeMode === "perkey" && win.eyedropperMode) {
+                        cachedText = win.hoveredKey >= 0
+                            ? ("Pick " + (win.keyLabels[win.hoveredKey] || "") + " (" + (win.keyColors[win.hoveredKey] || "") + ")")
+                            : "Click any key to pick its colour";
+                        cachedSwatch = win.hoveredKey >= 0 ? (win.keyColors[win.hoveredKey] || "transparent") : "transparent";
+                        cachedHasSwatch = win.hoveredKey >= 0;
+                        cachedIsToast = false;
+                        cachedIsError = false;
                     } else if (win.activeMode === "perkey" && win.hoveredKey >= 0) {
                         cachedText = (win.keyLabels[win.hoveredKey] || "") + "  " + (win.keyColors[win.hoveredKey] || "");
                         cachedSwatch = win.keyColors[win.hoveredKey] || "transparent";
@@ -724,6 +1050,7 @@ ApplicationWindow {
                 }
 
                 onShowToastNowChanged: updateCache()
+                onShowEyedropNowChanged: updateCache()
                 onShowHoverNowChanged: updateCache()
                 onShowReactiveNowChanged: updateCache()
                 onShowKeymapNowChanged: updateCache()
@@ -753,6 +1080,268 @@ ApplicationWindow {
                     color: stageReadout.cachedIsError ? "#ff453a"
                          : stageReadout.cachedIsToast ? win.colText : win.colMuted
                     text: stageReadout.cachedText
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ Save Profile Dialog
+    Dialog {
+        id: saveProfileDialog
+        title: "Save Lighting Profile"
+        modal: true
+        anchors.centerIn: parent
+        width: 340
+        standardButtons: Dialog.Ok | Dialog.Cancel
+
+        ColumnLayout {
+            anchors.fill: parent
+            spacing: 10
+            Label {
+                text: "Profile name"
+                color: win.colMuted
+            }
+            TextField {
+                id: profileNameInput
+                Layout.fillWidth: true
+                placeholderText: "e.g. Coding, Gaming, Night…"
+                onAccepted: saveProfileDialog.accept()
+            }
+        }
+
+        onOpened: profileNameInput.forceActiveFocus()
+        onAccepted: {
+            var name = profileNameInput.text.trim();
+            if (name.length > 0) {
+                bridge.saveProfile(name, win.currentUiState());
+                showToast("Saved profile \"" + name + "\"", false);
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ Device Info / Specs Dialog
+    Dialog {
+        id: specsDialog
+        title: bridge.deviceName + " — Specifications"
+        modal: true
+        anchors.centerIn: parent
+        width: 420
+        standardButtons: Dialog.Close
+
+        property var specsList: []
+        onOpened: specsList = bridge.deviceSpecs()
+
+        ColumnLayout {
+            anchors.fill: parent
+            spacing: 10
+
+            GridLayout {
+                Layout.fillWidth: true
+                columns: 2
+                columnSpacing: 16
+                rowSpacing: 8
+
+                Repeater {
+                    model: specsDialog.specsList
+                    delegate: RowLayout {
+                        Layout.columnSpan: 2
+                        Layout.fillWidth: true
+                        spacing: 12
+                        Label {
+                            text: modelData.label
+                            color: win.colMuted
+                            Layout.preferredWidth: 130
+                        }
+                        Label {
+                            text: modelData.value
+                            Layout.fillWidth: true
+                            wrapMode: Text.WordWrap
+                            font.bold: modelData.label === "USB ID"
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ Settings Dialog
+    Dialog {
+        id: settingsDialog
+        title: "Settings"
+        modal: true
+        anchors.centerIn: parent
+        width: 500
+        height: 400
+        standardButtons: Dialog.Close
+
+        property var hidList: []
+        onOpened: hidList = bridge.detectedHidDevices()
+
+        ColumnLayout {
+            anchors.fill: parent
+            spacing: 12
+
+            TabBar {
+                id: settingsTabs
+                Layout.fillWidth: true
+                TabButton { text: "General" }
+                TabButton { text: "Display & Presets" }
+                TabButton { text: "Diagnostics" }
+            }
+
+            StackLayout {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                currentIndex: settingsTabs.currentIndex
+
+                // Tab 0: General
+                ColumnLayout {
+                    spacing: 14
+
+                    CheckBox {
+                        text: "Restore last session on startup"
+                        checked: bridge.restoreSession
+                        onToggled: bridge.restoreSession = checked
+                    }
+
+                    CheckBox {
+                        text: "Enable live 30 FPS effect previews"
+                        checked: bridge.livePreviewEnabled
+                        onToggled: bridge.livePreviewEnabled = checked
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 10
+                        Label { text: "Wireless battery poll interval"; Layout.fillWidth: true }
+                        SpinBox {
+                            from: 5; to: 120; stepSize: 5
+                            value: bridge.batteryPollSeconds
+                            textFromValue: function(v) { return v + " s"; }
+                            onValueModified: bridge.batteryPollSeconds = value
+                        }
+                    }
+
+                    Item { Layout.fillHeight: true }
+                }
+
+                // Tab 1: Display & Presets
+                ColumnLayout {
+                    spacing: 14
+
+                    CheckBox {
+                        text: "Always use generic vector keyboard (skip art packs)"
+                        checked: bridge.forceGeneric
+                        onToggled: bridge.forceGeneric = checked
+                    }
+
+                    Label {
+                        text: "Presets directory"
+                        color: win.colMuted
+                        font.pixelSize: 12
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 8
+                        TextField {
+                            id: customDirField
+                            Layout.fillWidth: true
+                            placeholderText: bridge.keyboardsDir()
+                            text: bridge.customPresetsDir
+                            onEditingFinished: bridge.customPresetsDir = text
+                        }
+                        Button {
+                            icon.name: "folder-open"
+                            text: "Open"
+                            onClicked: bridge.openPresetsFolder()
+                        }
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 8
+                        Button {
+                            icon.name: "view-refresh"
+                            text: "Reload presets"
+                            onClicked: {
+                                bridge.customPresetsDir = customDirField.text;
+                                bridge.reloadPresets();
+                                showToast("Presets reloaded", false);
+                            }
+                        }
+                        Item { Layout.fillWidth: true }
+                    }
+
+                    Item { Layout.fillHeight: true }
+                }
+
+                // Tab 2: Diagnostics
+                ColumnLayout {
+                    spacing: 10
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Label {
+                            text: "Detected vendor HID interfaces (0xFF00+)"
+                            color: win.colMuted
+                            font.pixelSize: 12
+                            Layout.fillWidth: true
+                        }
+                        Button {
+                            icon.name: "view-refresh"
+                            text: "Rescan"
+                            onClicked: settingsDialog.hidList = bridge.detectedHidDevices()
+                        }
+                    }
+
+                    ScrollView {
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        clip: true
+
+                        ColumnLayout {
+                            width: parent.availableWidth
+                            spacing: 6
+
+                            Label {
+                                visible: settingsDialog.hidList.length === 0
+                                text: "No vendor HID interfaces found. Make sure your keyboard is connected and udev rules are installed."
+                                wrapMode: Text.WordWrap
+                                color: win.colMuted
+                            }
+
+                            Repeater {
+                                model: settingsDialog.hidList
+                                delegate: Rectangle {
+                                    Layout.fillWidth: true
+                                    implicitHeight: 42
+                                    radius: 6
+                                    color: win.alpha(win.colText, 0.05)
+                                    border.color: win.colBorderSoft
+                                    border.width: 1
+
+                                    RowLayout {
+                                        anchors.fill: parent
+                                        anchors.leftMargin: 10
+                                        anchors.rightMargin: 10
+                                        Label {
+                                            text: modelData.name
+                                            font.bold: true
+                                            Layout.fillWidth: true
+                                            elide: Text.ElideRight
+                                        }
+                                        Label {
+                                            text: modelData.vidPid + "  " + modelData.usage
+                                            font.family: "monospace"
+                                            font.pixelSize: 11
+                                            color: win.colMuted
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

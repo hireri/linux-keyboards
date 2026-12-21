@@ -9,8 +9,10 @@
 #include <QStringList>
 #include <QTimer>
 #include <QVariantList>
+#include <QVariantMap>
 
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <deque>
@@ -46,6 +48,8 @@ class Bridge : public QObject {
     Q_PROPERTY(QStringList previewColors READ previewColors NOTIFY previewColorsChanged)
 
     // Active device metadata & capabilities
+    Q_PROPERTY(bool hasDevice READ hasDevice NOTIFY deviceChanged)
+    Q_PROPERTY(bool isOfflinePreview READ isOfflinePreview NOTIFY deviceChanged)
     Q_PROPERTY(QString deviceName READ deviceName NOTIFY deviceChanged)
     Q_PROPERTY(QString deviceId READ deviceId NOTIFY deviceChanged)
     Q_PROPERTY(QString backendKind READ backendKind NOTIFY deviceChanged)
@@ -55,6 +59,7 @@ class Bridge : public QObject {
     Q_PROPERTY(bool hasReadBack READ hasReadBack NOTIFY deviceChanged)
     Q_PROPERTY(bool hasBattery READ hasBattery NOTIFY deviceChanged)
     Q_PROPERTY(int layerCount READ layerCount NOTIFY deviceChanged)
+    Q_PROPERTY(bool hasSpecs READ hasSpecs NOTIFY deviceChanged)
 
     // Active art pack (false -> QML renders GenericKeyboard fallback)
     Q_PROPERTY(bool hasArtPack READ hasArtPack NOTIFY deviceChanged)
@@ -65,6 +70,19 @@ class Bridge : public QObject {
     Q_PROPERTY(int artWidth READ artWidth NOTIFY deviceChanged)
     Q_PROPERTY(int artHeight READ artHeight NOTIFY deviceChanged)
 
+    // Profiles & undo/redo
+    Q_PROPERTY(QStringList profileNames READ profileNames NOTIFY profilesChanged)
+    Q_PROPERTY(QString activeProfile READ activeProfile NOTIFY profilesChanged)
+    Q_PROPERTY(bool canUndo READ canUndo NOTIFY undoChanged)
+    Q_PROPERTY(bool canRedo READ canRedo NOTIFY undoChanged)
+
+    // Persistent application settings
+    Q_PROPERTY(bool forceGeneric READ forceGeneric WRITE setForceGeneric NOTIFY settingsChanged)
+    Q_PROPERTY(bool livePreviewEnabled READ livePreviewEnabled WRITE setLivePreviewEnabled NOTIFY settingsChanged)
+    Q_PROPERTY(bool restoreSession READ restoreSession WRITE setRestoreSession NOTIFY settingsChanged)
+    Q_PROPERTY(int batteryPollSeconds READ batteryPollSeconds WRITE setBatteryPollSeconds NOTIFY settingsChanged)
+    Q_PROPERTY(QString customPresetsDir READ customPresetsDir WRITE setCustomPresetsDir NOTIFY settingsChanged)
+
 public:
     explicit Bridge(QObject *parent = nullptr);
     ~Bridge() override;
@@ -74,7 +92,27 @@ public:
     Q_INVOKABLE QStringList colors() const;
     Q_INVOKABLE QVariantList keyRects() const;
     Q_INVOKABLE QVariantList commonKeycodes() const;
-    Q_INVOKABLE QString keyboardsDir() const { return g70::ArtPack::keyboardsDir(); }
+    Q_INVOKABLE QString keyboardsDir() const { return g70::ArtPack::keyboardsDir(customPresetsDir_); }
+    Q_INVOKABLE QVariantList deviceSpecs() const;
+    Q_INVOKABLE QVariantList detectedHidDevices() const;
+
+    // Session & named profiles
+    Q_INVOKABLE QVariantMap loadSessionState() const;
+    Q_INVOKABLE void saveSessionState(const QVariantMap &state);
+    Q_INVOKABLE void saveProfile(const QString &name, const QVariantMap &state);
+    Q_INVOKABLE QVariantMap loadProfile(const QString &name);
+    Q_INVOKABLE void deleteProfile(const QString &name);
+
+    // Offline preview & preset management
+    Q_INVOKABLE void openOfflineDevice(const QString &backendId = QStringLiteral("galaxy70"));
+    Q_INVOKABLE void closeOfflineDevice();
+    Q_INVOKABLE void reloadPresets();
+    Q_INVOKABLE void openPresetsFolder() const;
+
+    // Undo / redo
+    Q_INVOKABLE void beginStroke();
+    Q_INVOKABLE void undo();
+    Q_INVOKABLE void redo();
 
     int lutVersion() const { return lutVersion_; }
     int lutPrevVersion() const { return lutPrevVersion_; }
@@ -82,15 +120,22 @@ public:
     bool previewActive() const { return previewActive_; }
     QStringList previewColors() const { return previewColors_; }
 
-    QString deviceName() const { return QString::fromStdString(info_.name); }
+    bool hasDevice() const { return active_ != nullptr; }
+    bool isOfflinePreview() const { return active_ != nullptr && offlinePreview_; }
+    QString deviceName() const {
+        if (!active_) return QStringLiteral("Linux Keyboards");
+        if (!artPack_.manifestName.isEmpty()) return artPack_.manifestName;
+        return QString::fromStdString(info_.name);
+    }
     QString deviceId() const { return QString::fromStdString(info_.id); }
     QString backendKind() const { return QString::fromStdString(info_.backend); }
-    bool hasPerKeyRgb() const { return info_.caps.hasPerKeyRgb; }
-    bool hasEffects() const { return info_.caps.hasEffects; }
-    bool hasKeymap() const { return info_.caps.hasKeymap; }
-    bool hasReadBack() const { return info_.caps.hasReadBack; }
-    bool hasBattery() const { return info_.caps.hasBattery; }
+    bool hasPerKeyRgb() const { return active_ && info_.caps.hasPerKeyRgb; }
+    bool hasEffects() const { return active_ && info_.caps.hasEffects; }
+    bool hasKeymap() const { return active_ && info_.caps.hasKeymap; }
+    bool hasReadBack() const { return active_ && info_.caps.hasReadBack; }
+    bool hasBattery() const { return active_ && info_.caps.hasBattery; }
     int layerCount() const { return active_ ? active_->layerCount() : 0; }
+    bool hasSpecs() const { return active_ != nullptr; }
 
     bool hasArtPack() const { return artPack_.valid; }
     QString artBaseUrl() const { return artPack_.baseUrl; }
@@ -99,6 +144,22 @@ public:
     QString artNormalUrl() const { return artPack_.normalUrl; }
     int artWidth() const { return artPack_.width; }
     int artHeight() const { return artPack_.height; }
+
+    QStringList profileNames() const { return profileNames_; }
+    QString activeProfile() const { return activeProfile_; }
+    bool canUndo() const { return !undoStack_.empty(); }
+    bool canRedo() const { return !redoStack_.empty(); }
+
+    bool forceGeneric() const { return forceGeneric_; }
+    void setForceGeneric(bool v);
+    bool livePreviewEnabled() const { return livePreviewEnabled_; }
+    void setLivePreviewEnabled(bool v);
+    bool restoreSession() const { return restoreSession_; }
+    void setRestoreSession(bool v);
+    int batteryPollSeconds() const { return batteryPollSeconds_.load(); }
+    void setBatteryPollSeconds(int secs);
+    QString customPresetsDir() const { return customPresetsDir_; }
+    void setCustomPresetsDir(const QString &dir);
 
     QImage lutImage() const { return lut_; }
     QImage lutPrevImage() const { return lutPrev_; }
@@ -140,9 +201,19 @@ signals:
     void previewLutChanged();
     void previewActiveChanged();
     void previewColorsChanged();
+    void profilesChanged();
+    void undoChanged();
+    void settingsChanged();
 
 private:
-    void activateBackend(g70::KeyboardBackend *backend);
+    void activateBackend(g70::KeyboardBackend *backend, bool offline);
+    void clearBackend();
+    void loadSettings();
+    QString profilesFilePath() const;
+    QString sessionFilePath() const;
+    void refreshProfileList();
+    void pushUndoSnapshot();
+    void clearUndoHistory();
     void submit(const QString &op, std::function<QString()> fn);
     void workerLoop();
     void housekeeping();
@@ -161,6 +232,7 @@ private:
     std::unique_ptr<g70::Galaxy70Backend> galaxy70_;
     std::unique_ptr<g70::ViaBackend> via_;
     g70::KeyboardBackend *active_ = nullptr;
+    bool offlinePreview_ = false;
     g70::DeviceInfo info_;
     g70::ArtPack artPack_;
 
@@ -172,6 +244,22 @@ private:
     QImage lightmap_, lightmapPrev_, previewLightmap_;
     QStringList previewColors_;
     int lutVersion_ = 0, lutPrevVersion_ = 0, previewLutVersion_ = 0;
+
+    // Undo / redo history
+    std::vector<std::vector<g70::Rgb>> undoStack_;
+    std::vector<std::vector<g70::Rgb>> redoStack_;
+    bool strokeArmed_ = false;
+
+    // Profiles
+    QStringList profileNames_;
+    QString activeProfile_;
+
+    // Settings
+    bool forceGeneric_ = false;
+    bool livePreviewEnabled_ = true;
+    bool restoreSession_ = true;
+    std::atomic<int> batteryPollSeconds_{15};
+    QString customPresetsDir_;
 
     // Effect preview state
     bool previewActive_ = false;

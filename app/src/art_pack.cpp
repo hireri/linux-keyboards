@@ -30,7 +30,60 @@ bool loadRectsFile(const QString &path, std::map<int, std::array<double, 4>> &ou
     return !out.empty();
 }
 
-bool tryLoadFromDir(const QString &dir, ArtPack &pack) {
+QString formatSpecKey(const QString &raw) {
+    if (raw.isEmpty()) return raw;
+    QString out;
+    out.reserve(raw.size() + 4);
+    for (int i = 0; i < raw.size(); ++i) {
+        const QChar ch = raw[i];
+        if (ch == QLatin1Char('_') || ch == QLatin1Char('-')) {
+            out.append(QLatin1Char(' '));
+            continue;
+        }
+        if (i == 0) {
+            out.append(ch.toUpper());
+        } else if (ch.isUpper() && raw[i - 1].isLower()) {
+            out.append(QLatin1Char(' '));
+            out.append(ch);
+        } else {
+            out.append(ch);
+        }
+    }
+    return out;
+}
+
+void loadManifestMetadata(const QString &dir, ArtPack &pack) {
+    QFile f(dir + QStringLiteral("/manifest.json"));
+    if (!f.open(QIODevice::ReadOnly)) return;
+    const QJsonObject root = QJsonDocument::fromJson(f.readAll()).object();
+    if (root.contains(QStringLiteral("name"))) {
+        pack.manifestName = root.value(QStringLiteral("name")).toString();
+    }
+    const QJsonObject specsObj = root.value(QStringLiteral("specs")).toObject();
+    if (!specsObj.isEmpty()) {
+        pack.specs.clear();
+        for (auto it = specsObj.begin(); it != specsObj.end(); ++it) {
+            QString val;
+            if (it.value().isString()) val = it.value().toString();
+            else if (it.value().isDouble()) val = QString::number(it.value().toDouble());
+            else if (it.value().isBool()) val = it.value().toBool() ? QStringLiteral("Yes") : QStringLiteral("No");
+            if (!val.isEmpty()) {
+                pack.specs.emplace_back(formatSpecKey(it.key()), val);
+            }
+        }
+    }
+}
+
+bool tryLoadFromDir(const QString &dir, bool forceGeneric, ArtPack &pack) {
+    if (!QDir(dir).exists()) return false;
+    pack.presetDir = dir;
+    loadManifestMetadata(dir, pack);
+
+    if (forceGeneric) {
+        pack.valid = false;
+        return !pack.manifestName.isEmpty() || !pack.specs.empty();
+    }
+
     const QString basePath = dir + QStringLiteral("/art_base.png");
     const QString slotPath = dir + QStringLiteral("/art_slot.png");
     const QString glowPath = dir + QStringLiteral("/art_glow.png");
@@ -40,7 +93,7 @@ bool tryLoadFromDir(const QString &dir, ArtPack &pack) {
     if (!QFileInfo::exists(basePath) || !QFileInfo::exists(slotPath) ||
         !QFileInfo::exists(glowPath) || !QFileInfo::exists(normalPath) ||
         !loadRectsFile(rectsPath, pack.keyRects)) {
-        return false;
+        return !pack.manifestName.isEmpty() || !pack.specs.empty();
     }
 
     pack.baseUrl = QUrl::fromLocalFile(basePath).toString();
@@ -58,23 +111,23 @@ bool tryLoadFromDir(const QString &dir, ArtPack &pack) {
 
 }  // namespace
 
-QString ArtPack::keyboardsDir() {
+QString ArtPack::keyboardsDir(const QString &customDir) {
+    if (!customDir.trimmed().isEmpty()) return customDir.trimmed();
     const QString overrideDir = qEnvironmentVariable("LINUX_KEYBOARDS_PRESETS_DIR");
     if (!overrideDir.isEmpty()) return overrideDir;
     return QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation)
          + QStringLiteral("/linux-keyboards/keyboards");
 }
 
-ArtPack ArtPack::resolve(const std::string &deviceId) {
+ArtPack ArtPack::resolve(const std::string &deviceId, bool forceGeneric, const QString &customDir) {
     ArtPack pack;
-    if (deviceId.empty() || qEnvironmentVariableIntValue("LINUX_KEYBOARDS_FORCE_GENERIC") != 0) {
-        return pack;
-    }
+    if (deviceId.empty()) return pack;
 
+    const bool genericOnly = forceGeneric || qEnvironmentVariableIntValue("LINUX_KEYBOARDS_FORCE_GENERIC") != 0;
     const QString id = QString::fromStdString(deviceId);
 
-    // 1. Installed preset in ~/.local/share/linux-keyboards/keyboards/<vid>_<pid>/ (or $LINUX_KEYBOARDS_PRESETS_DIR)
-    if (tryLoadFromDir(keyboardsDir() + QLatin1Char('/') + id, pack)) {
+    // 1. Installed preset in ~/.local/share/linux-keyboards/keyboards/<vid>_<pid>/ (or override)
+    if (tryLoadFromDir(keyboardsDir(customDir) + QLatin1Char('/') + id, genericOnly, pack)) {
         return pack;
     }
 
@@ -85,7 +138,7 @@ ArtPack ArtPack::resolve(const std::string &deviceId) {
         QDir::cleanPath(appDir + QStringLiteral("/../../linux-keyboard-presets/keyboards/") + id),
     };
     for (const QString &cand : devCandidates) {
-        if (tryLoadFromDir(cand, pack)) return pack;
+        if (tryLoadFromDir(cand, genericOnly, pack)) return pack;
     }
 
     return pack;

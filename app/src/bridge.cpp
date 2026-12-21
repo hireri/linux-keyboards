@@ -1,11 +1,21 @@
 #include "bridge.h"
 
 #include <QColor>
+#include <QDesktopServices>
+#include <QDir>
+#include <QFile>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QMetaObject>
-#include <QVariantMap>
+#include <QSettings>
+#include <QStandardPaths>
+#include <QUrl>
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
+#include <hidapi/hidapi.h>
 
 namespace {
 
@@ -34,6 +44,12 @@ inline double hash01(int i) {
     return double(x & 0xFFFFu) / 65535.0;
 }
 
+QString configRoot() {
+    const QString dir = QStandardPaths::writableLocation(QStandardPaths::AppConfigLocation);
+    QDir().mkpath(dir);
+    return dir;
+}
+
 }  // namespace
 
 LutProvider::LutProvider(Bridge *bridge) : QQuickImageProvider(QQuickImageProvider::Image), bridge_(bridge) {}
@@ -55,8 +71,16 @@ Bridge::Bridge(QObject *parent)
     : QObject(parent),
       galaxy70_(std::make_unique<g70::Galaxy70Backend>()),
       via_(std::make_unique<g70::ViaBackend>()) {
-    // Default to Galaxy 70 offline layout until probe() discovers a connected board
-    activateBackend(galaxy70_.get());
+    loadSettings();
+
+    lut_ = QImage(g70::kSlots, 1, QImage::Format_RGBA8888);
+    lut_.fill(Qt::black);
+    lutPrev_ = lut_;
+    previewLut_ = lut_;
+    lightmap_ = QImage(160, 64, QImage::Format_RGBA8888);
+    lightmap_.fill(Qt::black);
+    lightmapPrev_ = lightmap_;
+    previewLightmap_ = lightmap_;
 
     previewClock_.start();
     previewTimer_.setInterval(33);
@@ -75,10 +99,97 @@ Bridge::~Bridge() {
     if (thread_.joinable()) thread_.join();
 }
 
-void Bridge::activateBackend(g70::KeyboardBackend *backend) {
+// --------------------------------------------------------------------------- settings
+void Bridge::loadSettings() {
+    QSettings s;
+    forceGeneric_ = s.value(QStringLiteral("display/forceGeneric"), false).toBool();
+    livePreviewEnabled_ = s.value(QStringLiteral("display/livePreview"), true).toBool();
+    restoreSession_ = s.value(QStringLiteral("general/restoreSession"), true).toBool();
+    batteryPollSeconds_.store(std::clamp(s.value(QStringLiteral("general/batteryPollSeconds"), 15).toInt(), 5, 120));
+    customPresetsDir_ = s.value(QStringLiteral("presets/customDir"), QString()).toString();
+}
+
+void Bridge::setForceGeneric(bool v) {
+    if (forceGeneric_ == v) return;
+    forceGeneric_ = v;
+    QSettings().setValue(QStringLiteral("display/forceGeneric"), v);
+    emit settingsChanged();
+    reloadPresets();
+}
+
+void Bridge::setLivePreviewEnabled(bool v) {
+    if (livePreviewEnabled_ == v) return;
+    livePreviewEnabled_ = v;
+    QSettings().setValue(QStringLiteral("display/livePreview"), v);
+    if (previewActive_) {
+        if (livePreviewEnabled_) {
+            renderEffectFrame();
+            previewTimer_.start();
+        } else {
+            previewTimer_.stop();
+        }
+    }
+    emit settingsChanged();
+}
+
+void Bridge::setRestoreSession(bool v) {
+    if (restoreSession_ == v) return;
+    restoreSession_ = v;
+    QSettings().setValue(QStringLiteral("general/restoreSession"), v);
+    emit settingsChanged();
+}
+
+void Bridge::setBatteryPollSeconds(int secs) {
+    secs = std::clamp(secs, 5, 120);
+    if (batteryPollSeconds_.load() == secs) return;
+    batteryPollSeconds_.store(secs);
+    QSettings().setValue(QStringLiteral("general/batteryPollSeconds"), secs);
+    emit settingsChanged();
+}
+
+void Bridge::setCustomPresetsDir(const QString &dir) {
+    const QString cleaned = dir.trimmed();
+    if (customPresetsDir_ == cleaned) return;
+    customPresetsDir_ = cleaned;
+    QSettings().setValue(QStringLiteral("presets/customDir"), cleaned);
+    emit settingsChanged();
+    reloadPresets();
+}
+
+void Bridge::reloadPresets() {
+    if (!active_) return;
+    artPack_ = g70::ArtPack::resolve(info_.id, forceGeneric_, customPresetsDir_);
+
+    const auto &L = active_->layout();
+    double maxX = 1.0, maxY = 1.0;
+    for (const auto &k : L) {
+        maxX = std::max(maxX, k.x + k.w);
+        maxY = std::max(maxY, k.y + k.h);
+    }
+    keyRects_.clear();
+    keyRects_.reserve(L.size());
+    for (const auto &k : L) {
+        auto it = artPack_.keyRects.find(k.slot);
+        if (it != artPack_.keyRects.end()) keyRects_.push_back(it->second);
+        else keyRects_.push_back({k.x / maxX, k.y / maxY, k.w / maxX, k.h / maxY});
+    }
+    rebuildLut();
+    emit deviceChanged();
+}
+
+void Bridge::openPresetsFolder() const {
+    const QString dir = keyboardsDir();
+    QDir().mkpath(dir);
+    QDesktopServices::openUrl(QUrl::fromLocalFile(dir));
+}
+
+// --------------------------------------------------------------------------- device activation
+void Bridge::activateBackend(g70::KeyboardBackend *backend, bool offline) {
     active_ = backend;
+    offlinePreview_ = offline;
     info_ = active_->info();
-    artPack_ = g70::ArtPack::resolve(info_.id);
+    if (offline) info_.transport = "none";
+    artPack_ = g70::ArtPack::resolve(info_.id, forceGeneric_, customPresetsDir_);
 
     const auto &L = active_->layout();
     double maxX = 1.0, maxY = 1.0;
@@ -106,6 +217,22 @@ void Bridge::activateBackend(g70::KeyboardBackend *backend) {
     }
 
     keyColors_ = active_->defaultPerKeyColors();
+
+    // Restore last saved per-key colors if session persistence is enabled
+    if (restoreSession_) {
+        const QVariantMap sess = loadSessionState();
+        const QVariantList savedCols = sess.value(QStringLiteral("colors")).toList();
+        if (size_t(savedCols.size()) == keyColors_.size()) {
+            for (size_t i = 0; i < keyColors_.size(); ++i) {
+                g70::Rgb c;
+                if (fromHex(savedCols[int(i)].toString(), c)) keyColors_[i] = c;
+            }
+        }
+    }
+
+    clearUndoHistory();
+    refreshProfileList();
+
     rebuildLut();
     lutPrev_ = lut_;
     lightmapPrev_ = lightmap_;
@@ -116,6 +243,278 @@ void Bridge::activateBackend(g70::KeyboardBackend *backend) {
 
     emit deviceChanged();
     emit colorsReset(colors());
+}
+
+void Bridge::clearBackend() {
+    active_ = nullptr;
+    offlinePreview_ = false;
+    info_ = {};
+    artPack_ = {};
+    keyColors_.clear();
+    keySlots_.clear();
+    keyPos_.clear();
+    keyRects_.clear();
+    profileNames_.clear();
+    activeProfile_.clear();
+    clearUndoHistory();
+    emit profilesChanged();
+    emit deviceChanged();
+    emit colorsReset({});
+}
+
+void Bridge::openOfflineDevice(const QString &backendId) {
+    if (backendId == QLatin1String("via")) {
+        activateBackend(via_.get(), true);
+    } else {
+        activateBackend(galaxy70_.get(), true);
+    }
+    emit transportChanged(QStringLiteral("none"), -1);
+}
+
+void Bridge::closeOfflineDevice() {
+    if (offlinePreview_) {
+        clearBackend();
+        emit transportChanged(QStringLiteral("none"), -1);
+    }
+}
+
+// --------------------------------------------------------------------------- undo / redo
+void Bridge::pushUndoSnapshot() {
+    if (keyColors_.empty()) return;
+    undoStack_.push_back(keyColors_);
+    if (undoStack_.size() > 50) undoStack_.erase(undoStack_.begin());
+    redoStack_.clear();
+    emit undoChanged();
+}
+
+void Bridge::clearUndoHistory() {
+    undoStack_.clear();
+    redoStack_.clear();
+    strokeArmed_ = false;
+    emit undoChanged();
+}
+
+void Bridge::beginStroke() {
+    strokeArmed_ = true;
+}
+
+void Bridge::undo() {
+    if (undoStack_.empty()) return;
+    redoStack_.push_back(keyColors_);
+    snapshotPrev();
+    keyColors_ = std::move(undoStack_.back());
+    undoStack_.pop_back();
+    rebuildLut();
+    emit colorsReset(colors());
+    emit undoChanged();
+}
+
+void Bridge::redo() {
+    if (redoStack_.empty()) return;
+    undoStack_.push_back(keyColors_);
+    snapshotPrev();
+    keyColors_ = std::move(redoStack_.back());
+    redoStack_.pop_back();
+    rebuildLut();
+    emit colorsReset(colors());
+    emit undoChanged();
+}
+
+// --------------------------------------------------------------------------- profiles & session
+QString Bridge::profilesFilePath() const {
+    const QString dir = configRoot() + QStringLiteral("/profiles");
+    QDir().mkpath(dir);
+    return dir + QLatin1Char('/') + deviceId() + QStringLiteral(".json");
+}
+
+QString Bridge::sessionFilePath() const {
+    const QString dir = configRoot() + QStringLiteral("/sessions");
+    QDir().mkpath(dir);
+    return dir + QLatin1Char('/') + deviceId() + QStringLiteral(".json");
+}
+
+void Bridge::refreshProfileList() {
+    profileNames_.clear();
+    activeProfile_.clear();
+    if (!active_ || info_.id.empty()) {
+        emit profilesChanged();
+        return;
+    }
+    QFile f(profilesFilePath());
+    if (f.open(QIODevice::ReadOnly)) {
+        const QJsonObject root = QJsonDocument::fromJson(f.readAll()).object();
+        const QJsonObject profiles = root.value(QStringLiteral("profiles")).toObject();
+        profileNames_ = profiles.keys();
+        profileNames_.sort(Qt::CaseInsensitive);
+        const QString last = root.value(QStringLiteral("active")).toString();
+        if (profileNames_.contains(last)) activeProfile_ = last;
+    }
+    emit profilesChanged();
+}
+
+QVariantMap Bridge::loadSessionState() const {
+    if (!active_ || info_.id.empty()) return {};
+    QFile f(sessionFilePath());
+    if (!f.open(QIODevice::ReadOnly)) return {};
+    return QJsonDocument::fromJson(f.readAll()).object().toVariantMap();
+}
+
+void Bridge::saveSessionState(const QVariantMap &state) {
+    if (!active_ || info_.id.empty() || !restoreSession_) return;
+    QJsonObject obj = QJsonObject::fromVariantMap(state);
+    QJsonArray cols;
+    for (const auto &c : keyColors_) cols.append(hexOf(c));
+    obj.insert(QStringLiteral("colors"), cols);
+
+    QFile f(sessionFilePath());
+    if (f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        f.write(QJsonDocument(obj).toJson(QJsonDocument::Compact));
+    }
+}
+
+void Bridge::saveProfile(const QString &name, const QVariantMap &state) {
+    const QString clean = name.trimmed();
+    if (!active_ || info_.id.empty() || clean.isEmpty()) return;
+
+    QJsonObject root;
+    {
+        QFile rf(profilesFilePath());
+        if (rf.open(QIODevice::ReadOnly)) {
+            root = QJsonDocument::fromJson(rf.readAll()).object();
+        }
+    }
+    QJsonObject profiles = root.value(QStringLiteral("profiles")).toObject();
+    QJsonObject entry = QJsonObject::fromVariantMap(state);
+    QJsonArray cols;
+    for (const auto &c : keyColors_) cols.append(hexOf(c));
+    entry.insert(QStringLiteral("colors"), cols);
+    profiles.insert(clean, entry);
+    root.insert(QStringLiteral("profiles"), profiles);
+    root.insert(QStringLiteral("active"), clean);
+
+    QFile wf(profilesFilePath());
+    if (wf.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        wf.write(QJsonDocument(root).toJson(QJsonDocument::Indented));
+    }
+    refreshProfileList();
+    activeProfile_ = clean;
+    emit profilesChanged();
+}
+
+QVariantMap Bridge::loadProfile(const QString &name) {
+    if (!active_ || info_.id.empty()) return {};
+    QFile f(profilesFilePath());
+    if (!f.open(QIODevice::ReadOnly)) return {};
+    QJsonObject root = QJsonDocument::fromJson(f.readAll()).object();
+    const QJsonObject profiles = root.value(QStringLiteral("profiles")).toObject();
+    if (!profiles.contains(name)) return {};
+
+    const QJsonObject entry = profiles.value(name).toObject();
+    const QJsonArray cols = entry.value(QStringLiteral("colors")).toArray();
+    if (size_t(cols.size()) == keyColors_.size()) {
+        pushUndoSnapshot();
+        snapshotPrev();
+        for (size_t i = 0; i < keyColors_.size(); ++i) {
+            g70::Rgb c;
+            if (fromHex(cols[int(i)].toString(), c)) keyColors_[i] = c;
+        }
+        rebuildLut();
+        emit colorsReset(colors());
+    }
+
+    root.insert(QStringLiteral("active"), name);
+    QFile wf(profilesFilePath());
+    if (wf.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        wf.write(QJsonDocument(root).toJson(QJsonDocument::Indented));
+    }
+    activeProfile_ = name;
+    emit profilesChanged();
+    return entry.toVariantMap();
+}
+
+void Bridge::deleteProfile(const QString &name) {
+    if (!active_ || info_.id.empty() || name.isEmpty()) return;
+    QFile rf(profilesFilePath());
+    if (!rf.open(QIODevice::ReadOnly)) return;
+    QJsonObject root = QJsonDocument::fromJson(rf.readAll()).object();
+    QJsonObject profiles = root.value(QStringLiteral("profiles")).toObject();
+    profiles.remove(name);
+    root.insert(QStringLiteral("profiles"), profiles);
+    if (root.value(QStringLiteral("active")).toString() == name) {
+        root.remove(QStringLiteral("active"));
+    }
+    QFile wf(profilesFilePath());
+    if (wf.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        wf.write(QJsonDocument(root).toJson(QJsonDocument::Indented));
+    }
+    refreshProfileList();
+}
+
+// --------------------------------------------------------------------------- device specs & diagnostics
+QVariantList Bridge::deviceSpecs() const {
+    QVariantList out;
+    if (!active_) return out;
+
+    auto addRow = [&](const QString &label, const QString &value) {
+        if (value.isEmpty()) return;
+        QVariantMap m;
+        m.insert(QStringLiteral("label"), label);
+        m.insert(QStringLiteral("value"), value);
+        out << m;
+    };
+
+    char usbBuf[32];
+    std::snprintf(usbBuf, sizeof usbBuf, "%04x:%04x", info_.vid, info_.pid);
+    addRow(QStringLiteral("USB ID"), QString::fromLatin1(usbBuf));
+    addRow(QStringLiteral("Backend"), QString::fromStdString(info_.backend));
+    addRow(QStringLiteral("Connection"),
+           offlinePreview_ ? QStringLiteral("Offline preview")
+         : info_.transport == "wired" ? QStringLiteral("USB wired")
+         : info_.transport == "dongle" ? QStringLiteral("2.4 GHz wireless dongle")
+         : QStringLiteral("Disconnected"));
+    addRow(QStringLiteral("Keys"), QString::number(active_->layout().size()));
+    addRow(QStringLiteral("Renderer"),
+           artPack_.valid ? QStringLiteral("Art pack (%1×%2)").arg(artPack_.width).arg(artPack_.height)
+                          : QStringLiteral("Generic vector fallback"));
+
+    // Optional technical specs from preset manifest.json
+    for (const auto &kv : artPack_.specs) {
+        addRow(kv.first, kv.second);
+    }
+    return out;
+}
+
+QVariantList Bridge::detectedHidDevices() const {
+    QVariantList out;
+    g70::hid::init();
+    hid_device_info *head = hid_enumerate(0, 0);
+    QSet<QString> seen;
+    for (hid_device_info *p = head; p; p = p->next) {
+        // Show vendor-defined HID interfaces (usage page >= 0xFF00) relevant to keyboards
+        if (p->usage_page < 0xFF00) continue;
+        char keyBuf[48];
+        std::snprintf(keyBuf, sizeof keyBuf, "%04x:%04x:%04x:%04x",
+                      p->vendor_id, p->product_id, p->usage_page, p->usage);
+        const QString key = QString::fromLatin1(keyBuf);
+        if (seen.contains(key)) continue;
+        seen.insert(key);
+
+        QString prod;
+        if (p->product_string) prod = QString::fromWCharArray(p->product_string);
+        if (prod.isEmpty()) prod = QStringLiteral("HID Device");
+
+        QVariantMap m;
+        m.insert(QStringLiteral("name"), prod);
+        m.insert(QStringLiteral("vidPid"), QStringLiteral("%1:%2")
+                 .arg(p->vendor_id, 4, 16, QLatin1Char('0'))
+                 .arg(p->product_id, 4, 16, QLatin1Char('0')));
+        m.insert(QStringLiteral("usage"), QStringLiteral("0x%1:0x%2")
+                 .arg(p->usage_page, 4, 16, QLatin1Char('0')).toUpper()
+                 .arg(p->usage, 4, 16, QLatin1Char('0')).toUpper());
+        out << m;
+    }
+    if (head) hid_free_enumeration(head);
+    return out;
 }
 
 // --------------------------------------------------------------------------- state helpers
@@ -290,6 +689,7 @@ QVariantList Bridge::effects() const {
         m.insert(QStringLiteral("usesSpeed"), e.usesSpeed);
         m.insert(QStringLiteral("usesDirection"), e.usesDirection);
         m.insert(QStringLiteral("isReactive"), e.isReactive);
+        m.insert(QStringLiteral("hasPreview"), e.preview != g70::PreviewKind::None);
         out << m;
     }
     return out;
@@ -315,19 +715,26 @@ void Bridge::refresh() {
 
         if (!chosen) {
             onMain(this, [this] {
-                info_ = galaxy70_->info();
+                if (!offlinePreview_) {
+                    clearBackend();
+                } else {
+                    info_.transport = "none";
+                    emit deviceChanged();
+                }
                 emit transportChanged(QStringLiteral("none"), -1);
-                emit deviceChanged();
             });
-            return QStringLiteral("Keyboard not found");
+            return QStringLiteral("No supported keyboard detected");
         }
 
         const g70::DeviceInfo inf = chosen->info();
         onMain(this, [this, chosen, inf] {
-            if (active_ != chosen || info_.id != inf.id) activateBackend(chosen);
-            else info_ = inf;
+            if (active_ != chosen || info_.id != inf.id || offlinePreview_) {
+                activateBackend(chosen, false);
+            } else {
+                info_ = inf;
+                emit deviceChanged();
+            }
             emit transportChanged(QString::fromStdString(inf.transport), inf.battery);
-            emit deviceChanged();
         });
         if (inf.transport == "dongle") {
             return inf.battery >= 0
@@ -340,7 +747,7 @@ void Bridge::refresh() {
 
 void Bridge::readBattery() {
     submit(QStringLiteral("battery"), [this]() -> QString {
-        if (!active_) return QStringLiteral("Keyboard not found");
+        if (!active_ || offlinePreview_) return QStringLiteral("Keyboard not connected");
         const int b = active_->readBattery();
         const auto inf = active_->info();
         onMain(this, [this, inf, b] {
@@ -357,6 +764,10 @@ void Bridge::setColor(int index, const QString &hex) {
     if (!fromHex(hex, rgb)) return;
     auto &cur = keyColors_[size_t(index)];
     if (cur.r == rgb.r && cur.g == rgb.g && cur.b == rgb.b) return;
+    if (strokeArmed_) {
+        pushUndoSnapshot();
+        strokeArmed_ = false;
+    }
     snapshotPrev();
     cur = rgb;
     rebuildLut();
@@ -364,8 +775,10 @@ void Bridge::setColor(int index, const QString &hex) {
 }
 
 void Bridge::fillAll(const QString &hex) {
+    if (keyColors_.empty()) return;
     g70::Rgb rgb;
     if (!fromHex(hex, rgb)) return;
+    pushUndoSnapshot();
     snapshotPrev();
     std::fill(keyColors_.begin(), keyColors_.end(), rgb);
     rebuildLut();
@@ -375,8 +788,9 @@ void Bridge::fillAll(const QString &hex) {
 void Bridge::applyPerKey(int brightness) {
     const auto cols = keyColors_;
     auto *dev = active_;
-    submit(QStringLiteral("table"), [dev, cols, brightness]() -> QString {
-        if (!dev) throw g70::DeviceError("Keyboard not found");
+    const bool off = offlinePreview_;
+    submit(QStringLiteral("table"), [dev, off, cols, brightness]() -> QString {
+        if (!dev || off) throw g70::DeviceError("Connect keyboard to apply lighting");
         dev->applyPerKey(cols, brightness);
         return QStringLiteral("Per-key lighting applied");
     });
@@ -387,8 +801,9 @@ void Bridge::applyEffect(int effect, const QString &hexColor, int brightness, in
     g70::Rgb rgb{255, 255, 255};
     fromHex(hexColor, rgb);
     auto *dev = active_;
+    const bool off = offlinePreview_;
     submit(QStringLiteral("effect"), [=]() -> QString {
-        if (!dev) throw g70::DeviceError("Keyboard not found");
+        if (!dev || off) throw g70::DeviceError("Connect keyboard to apply effect");
         dev->applyEffect(effect, rgb, brightness, speed, direction, colorful);
         return QStringLiteral("Effect applied");
     });
@@ -396,11 +811,13 @@ void Bridge::applyEffect(int effect, const QString &hexColor, int brightness, in
 
 void Bridge::readKeys() {
     auto *dev = active_;
-    submit(QStringLiteral("read"), [this, dev]() -> QString {
-        if (!dev) throw g70::DeviceError("Keyboard not found");
+    const bool off = offlinePreview_;
+    submit(QStringLiteral("read"), [this, dev, off]() -> QString {
+        if (!dev || off) throw g70::DeviceError("Connect keyboard over USB to read lighting");
         const auto cols = dev->readPerKey();
         onMain(this, [this, cols] {
             if (cols.size() != keyColors_.size()) return;
+            pushUndoSnapshot();
             snapshotPrev();
             keyColors_ = cols;
             rebuildLut();
@@ -412,8 +829,9 @@ void Bridge::readKeys() {
 
 void Bridge::readKeymapLayer(int layer) {
     auto *dev = active_;
-    submit(QStringLiteral("keymap"), [this, dev, layer]() -> QString {
-        if (!dev) throw g70::DeviceError("Keyboard not found");
+    const bool off = offlinePreview_;
+    submit(QStringLiteral("keymap"), [this, dev, off, layer]() -> QString {
+        if (!dev || off) throw g70::DeviceError("Keyboard not connected");
         const auto codes = dev->readKeymapLayer(layer);
         QStringList labels;
         labels.reserve(int(codes.size()));
@@ -426,7 +844,7 @@ void Bridge::readKeymapLayer(int layer) {
 }
 
 void Bridge::setKeycode(int layer, int keyIndex, int keycode) {
-    if (!active_ || keyIndex < 0 || size_t(keyIndex) >= active_->layout().size()) return;
+    if (!active_ || offlinePreview_ || keyIndex < 0 || size_t(keyIndex) >= active_->layout().size()) return;
     const auto ks = active_->layout()[size_t(keyIndex)];
     auto *dev = active_;
     submit(QStringLiteral("setkey"), [this, dev, layer, ks, keycode]() -> QString {
@@ -443,7 +861,7 @@ void Bridge::setKeycode(int layer, int keyIndex, int keycode) {
 void Bridge::setPreviewActive(bool active) {
     if (previewActive_ == active) return;
     previewActive_ = active;
-    if (previewActive_) {
+    if (previewActive_ && livePreviewEnabled_) {
         renderEffectFrame();
         previewTimer_.start();
     } else {
@@ -458,7 +876,7 @@ void Bridge::setEffectPreview(int effect, const QString &hexColor, int speed, in
     previewSpeed_ = std::clamp(speed, 0, 5);
     previewDirection_ = std::clamp(direction, 0, 3);
     previewColorful_ = colorful;
-    if (previewActive_) renderEffectFrame();
+    if (previewActive_ && livePreviewEnabled_) renderEffectFrame();
 }
 
 void Bridge::triggerPreviewKey(int index) {
@@ -467,10 +885,21 @@ void Bridge::triggerPreviewKey(int index) {
     triggerX_ = keyPos_[size_t(index)].nx;
     triggerY_ = keyPos_[size_t(index)].ny;
     triggerTime_ = previewClock_.elapsed() / 1000.0;
-    if (previewActive_) renderEffectFrame();
+    if (previewActive_ && livePreviewEnabled_) renderEffectFrame();
 }
 
 void Bridge::renderEffectFrame() {
+    if (!active_) return;
+
+    // Resolve semantic PreviewKind from the active backend's EffectSpec
+    g70::PreviewKind kind = g70::PreviewKind::Solid;
+    for (const auto &e : active_->effects()) {
+        if (e.id == previewEffect_) {
+            kind = e.preview;
+            break;
+        }
+    }
+
     constexpr double kTwoPi = 6.283185307179586;
     const double tRaw = previewClock_.elapsed() / 1000.0;
     const double rate = 0.35 + previewSpeed_ * 0.36;
@@ -502,127 +931,144 @@ void Bridge::renderEffectFrame() {
         return scaleColor(previewColor_, intensity);
     };
 
+    const auto &L = active_->layout();
     for (size_t i = 0; i < keyPos_.size(); ++i) {
         const auto &kp = keyPos_[i];
         const double x = kp.nx, y = kp.ny;
         const double proj = x * dx + y * dy;
         QColor col = Qt::black;
 
-        switch (previewEffect_) {
-        case 0: col = Qt::black; break;
-        case 1:
+        switch (kind) {
+        case g70::PreviewKind::None:
+        case g70::PreviewKind::Off:
+            col = Qt::black;
+            break;
+        case g70::PreviewKind::Solid:
             col = previewColorful_ ? hsvColor(x * 0.85 + y * 0.15, 0.9, 1.0) : scaleColor(previewColor_, 1.0);
             break;
-        case 2: {
+        case g70::PreviewKind::AlphasMods: {
+            const bool isMod = (i < L.size() && (L[i].w > 1.15 || x < 0.12 || x > 0.86 || y < 0.15));
+            const QColor base = scaleColor(previewColor_, 1.0);
+            col = isMod ? hsvColor(base.hsvHueF() + 0.12, std::max(0.5, double(base.hsvSaturationF())), 0.95) : base;
+            break;
+        }
+        case g70::PreviewKind::GradientUD: {
+            const QColor base = scaleColor(previewColor_, 1.0);
+            col = hsvColor(base.hsvHueF() + y * 0.25, std::max(0.55, double(base.hsvSaturationF())), 1.0);
+            break;
+        }
+        case g70::PreviewKind::GradientLR: {
+            const QColor base = scaleColor(previewColor_, 1.0);
+            col = hsvColor(base.hsvHueF() + x * 0.30, std::max(0.55, double(base.hsvSaturationF())), 1.0);
+            break;
+        }
+        case g70::PreviewKind::ReactiveKey: {
             const double dist = std::hypot((x - tx) * 2.2, y - ty);
             const double k = (int(i) == tIdx ? 1.0 : std::exp(-dist * 9.0) * 0.35) * std::exp(-trigAge * 2.1);
             col = pickColor(hash01(tIdx) + 0.15, k);
             break;
         }
-        case 3: {
+        case g70::PreviewKind::ReactiveFadeOff: {
             const double dist = std::hypot((x - tx) * 2.2, y - ty);
             const double dip = (int(i) == tIdx ? 1.0 : std::exp(-dist * 10.0) * 0.3) * std::exp(-trigAge * 2.1);
             col = pickColor(x * 0.7 + t * 0.05, 1.0 - dip);
             break;
         }
-        case 4: {
+        case g70::PreviewKind::Twinkle: {
             const double ph = hash01(int(i) + 3) * kTwoPi;
             const double spd = 1.6 + hash01(int(i) + 91) * 2.2;
             const double tw = std::pow(0.5 + 0.5 * std::sin(t * spd + ph), 5.0);
             col = pickColor(hash01(int(i) + 41) + t * 0.08, 0.10 + 0.90 * tw);
             break;
         }
-        case 5: {
+        case g70::PreviewKind::Rain: {
             const double colSeed = hash01(int(std::round(x * 18.0)) + 11);
             const double fall = std::fmod(y - t * (0.55 + colSeed * 0.45) + colSeed * 3.7, 1.0);
             const double f = fall < 0.0 ? fall + 1.0 : fall;
             col = pickColor(colSeed + t * 0.06, std::pow(1.0 - f, 3.2));
             break;
         }
-        case 6:
+        case g70::PreviewKind::RainbowWave:
             col = hsvColor(x * 0.85 - t * 0.22 + y * 0.18, 0.92, 1.0);
             break;
-        case 7: {
+        case g70::PreviewKind::Breathing: {
             const double b = 0.08 + 0.92 * (0.5 - 0.5 * std::cos(t * 1.45));
             const double cycle = std::floor(t * 1.45 / kTwoPi) * 0.19;
             col = pickColor(cycle, b);
             break;
         }
-        case 8:
+        case g70::PreviewKind::SpectrumCycle:
             col = hsvColor(t * 0.12, 0.92, 1.0);
             break;
-        case 9: {
+        case g70::PreviewKind::RippleOut: {
             const double r = std::hypot((x - 0.5) * 1.6, y - 0.5);
             const double w = 0.5 + 0.5 * std::sin((r * 1.9 - t * 0.75) * kTwoPi);
             col = previewColorful_ ? hsvColor(r * 0.9 - t * 0.32, 0.92, 0.35 + 0.65 * w)
                                    : scaleColor(previewColor_, 0.12 + 0.88 * std::pow(w, 1.6));
             break;
         }
-        case 10: {
+        case g70::PreviewKind::ScrollingWave: {
             const double wave = 0.5 + 0.5 * std::sin((proj * 1.2 - t * 0.65) * kTwoPi);
             col = previewColorful_ ? hsvColor(proj * 0.7 - t * 0.30, 0.92, 0.45 + 0.55 * wave)
                                    : scaleColor(previewColor_, 0.12 + 0.88 * wave);
             break;
         }
-        case 11: {
+        case g70::PreviewKind::Marquee: {
             const double p = std::fmod(proj - t * 0.55, 1.0);
             const double f = p < 0.0 ? p + 1.0 : p;
             col = pickColor(proj * 0.8 - t * 0.25, 0.08 + 0.92 * std::pow(std::sin(f * 3.14159265), 2.2));
             break;
         }
-        case 12: {
+        case g70::PreviewKind::Pinwheel: {
             const double ang = std::atan2(y - 0.5, (x - 0.5) * 1.5) / kTwoPi + 0.5;
             const double sweep = 0.5 + 0.5 * std::cos((ang - t * 0.35) * kTwoPi);
             col = previewColorful_ ? hsvColor(ang - t * 0.32, 0.92, 0.55 + 0.45 * sweep)
                                    : scaleColor(previewColor_, 0.10 + 0.90 * std::pow(sweep, 1.8));
             break;
         }
-        case 13: {
+        case g70::PreviewKind::ReactiveRing: {
             const double r = std::hypot((x - tx) * 1.7, y - ty);
             const double ring = std::exp(-std::pow((r - trigAge * 0.85) * 7.5, 2.0)) * std::exp(-trigAge * 0.9);
             col = pickColor(r * 0.8 + hash01(tIdx), ring);
             break;
         }
-        case 14: {
+        case g70::PreviewKind::ReactiveRowBeam: {
             const double rowMatch = std::exp(-std::pow((y - ty) * 14.0, 2.0));
             const double beam = std::exp(-std::pow((std::abs(x - tx) - trigAge * 0.95) * 9.0, 2.0));
             col = pickColor(std::abs(x - tx) * 0.6 + hash01(tIdx), rowMatch * beam * std::exp(-trigAge * 0.6));
             break;
         }
-        case 15: {
+        case g70::PreviewKind::ReactiveRipple: {
             const double r = std::hypot((x - tx) * 1.7, y - ty);
             const double env = std::exp(-std::abs(r - trigAge * 0.65) * 4.5) * std::exp(-trigAge * 0.75);
             const double rip = 0.5 + 0.5 * std::cos((r * 5.0 - trigAge * 4.0) * kTwoPi);
             col = pickColor(r * 0.7 - trigAge * 0.4 + hash01(tIdx), env * (0.35 + 0.65 * rip));
             break;
         }
-        case 16: {
+        case g70::PreviewKind::DiagonalWave: {
             const double v = x * 0.75 + y * 0.45 - t * 0.32;
             const double w = 0.5 + 0.5 * std::sin(v * kTwoPi);
             col = previewColorful_ ? hsvColor(v, 0.88, 0.55 + 0.45 * w) : scaleColor(previewColor_, 0.18 + 0.82 * w);
             break;
         }
-        case 17: {
+        case g70::PreviewKind::CenterPulse: {
             const double dist = std::abs(y - 0.5) * 2.0;
             const double pulse = 0.5 + 0.5 * std::sin(t * 2.4 - dist * 2.6);
             col = pickColor(0.55 - dist * 0.25 + t * 0.08, 0.10 + 0.90 * std::pow(pulse, 2.0));
             break;
         }
-        case 18: {
+        case g70::PreviewKind::DiagonalBand: {
             const double diag = (x + y * 0.65) * (previewDirection_ == 0 ? -1.0 : 1.0);
             const double p = std::fmod(diag - t * 0.55, 1.0);
             const double f = p < 0.0 ? p + 1.0 : p;
             col = pickColor(diag * 0.6 + t * 0.12, 0.10 + 0.90 * std::exp(-std::pow((f - 0.5) * 4.5, 2.0)));
             break;
         }
-        case 19: {
+        case g70::PreviewKind::Scanner: {
             const double pos = 0.5 + 0.48 * std::sin(t * 1.85);
             col = pickColor(pos * 0.8 + t * 0.1, 0.06 + 0.94 * std::exp(-std::pow((x - pos) * 6.5, 2.0)));
             break;
         }
-        default:
-            col = scaleColor(previewColor_, 1.0);
-            break;
         }
 
         if (kp.slot > 0 && kp.slot < g70::kSlots) img.setPixelColor(kp.slot, 0, col);
@@ -687,26 +1133,41 @@ void Bridge::housekeeping() {
     if (galaxy70_->probe()) found = galaxy70_.get();
     else if (via_->probe()) found = via_.get();
 
-    const g70::DeviceInfo inf = found ? found->info() : galaxy70_->info();
-    const bool changed = (inf.transport != lastTransport_) || (inf.id != lastDeviceId_);
+    const g70::DeviceInfo inf = found ? found->info() : g70::DeviceInfo{};
+    const std::string curTransport = found ? inf.transport : "none";
+    const std::string curId = found ? inf.id : "";
+    const bool changed = (curTransport != lastTransport_) || (curId != lastDeviceId_);
 
     if (changed) {
-        lastTransport_ = inf.transport;
-        lastDeviceId_ = inf.id;
+        lastTransport_ = curTransport;
+        lastDeviceId_ = curId;
         lastBattery_ = inf.battery;
         lastBatteryAt_ = steady_clock::now();
         onMain(this, [this, found, inf] {
-            if (found && (active_ != found || info_.id != inf.id)) activateBackend(found);
-            else info_ = inf;
-            emit transportChanged(QString::fromStdString(inf.transport), inf.battery);
-            emit deviceChanged();
+            if (found) {
+                if (active_ != found || info_.id != inf.id || offlinePreview_) {
+                    activateBackend(found, false);
+                } else {
+                    info_ = inf;
+                    emit deviceChanged();
+                }
+                emit transportChanged(QString::fromStdString(inf.transport), inf.battery);
+            } else {
+                if (!offlinePreview_) clearBackend();
+                else {
+                    info_.transport = "none";
+                    emit deviceChanged();
+                }
+                emit transportChanged(QStringLiteral("none"), -1);
+            }
         });
         return;
     }
 
     if (found && inf.caps.hasBattery) {
         const auto now = steady_clock::now();
-        if (lastBatteryAt_.time_since_epoch().count() == 0 || now - lastBatteryAt_ >= seconds(15)) {
+        const int pollSec = batteryPollSeconds_.load();
+        if (lastBatteryAt_.time_since_epoch().count() == 0 || now - lastBatteryAt_ >= seconds(pollSec)) {
             lastBatteryAt_ = now;
             const int pct = found->readBattery();
             if (pct != lastBattery_) {

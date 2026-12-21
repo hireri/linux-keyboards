@@ -14,9 +14,12 @@ Item {
     property int brightness: 5
     property bool previewMode: false
     property bool keymapMode: false
+    property bool eyedropperMode: false
 
+    signal strokeStarted()
     signal paintRequested(int index)
     signal eraseRequested(int index)
+    signal eyedropRequested(int index)
     signal keyTriggered(int index)
     signal keySelected(int index)
 
@@ -149,7 +152,9 @@ Item {
     MouseArea {
         anchors.fill: parent
         hoverEnabled: true
-        cursorShape: root.hoverIndex >= 0 ? Qt.PointingHandCursor : Qt.ArrowCursor
+        cursorShape: root.hoverIndex >= 0
+                   ? (root.eyedropperMode ? Qt.CrossCursor : Qt.PointingHandCursor)
+                   : Qt.ArrowCursor
         acceptedButtons: Qt.LeftButton | Qt.RightButton
         onPressed: (m) => {
             const i = root.indexAt(m.x, m.y);
@@ -158,7 +163,10 @@ Item {
                 if (m.button === Qt.LeftButton) root.keySelected(i);
             } else if (root.previewMode) {
                 if (m.button === Qt.LeftButton) root.keyTriggered(i);
+            } else if (m.button === Qt.LeftButton && (root.eyedropperMode || (m.modifiers & Qt.AltModifier))) {
+                root.eyedropRequested(i);
             } else {
+                root.strokeStarted();
                 if (m.button === Qt.RightButton) root.eraseRequested(i);
                 else root.paintRequested(i);
             }
@@ -166,7 +174,7 @@ Item {
         onPositionChanged: (m) => {
             const i = root.indexAt(m.x, m.y);
             if (i !== root.hoverIndex) root.hoverIndex = i;
-            if (!root.keymapMode && !root.previewMode && pressed && i >= 0) {
+            if (!root.keymapMode && !root.previewMode && !root.eyedropperMode && !(m.modifiers & Qt.AltModifier) && pressed && i >= 0) {
                 if (m.buttons & Qt.LeftButton) root.paintRequested(i);
                 else if (m.buttons & Qt.RightButton) root.eraseRequested(i);
             }

@@ -21,6 +21,33 @@ struct KeySpec {
     double h = 1.0;
 };
 
+enum class PreviewKind {
+    None,
+    Off,
+    Solid,
+    ReactiveKey,
+    ReactiveFadeOff,
+    Twinkle,
+    Rain,
+    RainbowWave,
+    Breathing,
+    SpectrumCycle,
+    RippleOut,
+    ScrollingWave,
+    Marquee,
+    Pinwheel,
+    ReactiveRing,
+    ReactiveRowBeam,
+    ReactiveRipple,
+    DiagonalWave,
+    CenterPulse,
+    DiagonalBand,
+    Scanner,
+    AlphasMods,
+    GradientUD,
+    GradientLR,
+};
+
 struct EffectSpec {
     int id = 0;
     std::string name;
@@ -29,6 +56,7 @@ struct EffectSpec {
     bool usesSpeed = true;
     bool usesDirection = false;
     bool isReactive = false;
+    PreviewKind preview = PreviewKind::None;
 };
 
 struct Capabilities {

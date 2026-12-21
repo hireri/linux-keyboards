@@ -10,6 +10,8 @@ Item {
     property int hoverIndex: -1
     property real mixT: 1.0              // colour transition progress (0..1)
     property bool previewMode: false     // true = live effect preview, false = per-key painter
+    property bool keymapMode: false
+    property bool eyedropperMode: false
     property string lutSource: ""
     property string lutPrevSource: ""
     property string previewLutSource: ""
@@ -26,9 +28,12 @@ Item {
     implicitWidth: 0
     implicitHeight: 0
 
+    signal strokeStarted()
     signal paintRequested(int index)
     signal eraseRequested(int index)
+    signal eyedropRequested(int index)
     signal keyTriggered(int index)
+    signal keySelected(int index)
 
     property real scale: Math.min(width / artW, height / artH)
     property real shownW: artW * scale
@@ -78,14 +83,21 @@ Item {
     MouseArea {
         anchors.fill: parent
         hoverEnabled: true
-        cursorShape: root.hoverIndex >= 0 ? Qt.PointingHandCursor : Qt.ArrowCursor
+        cursorShape: root.hoverIndex >= 0
+                   ? (root.eyedropperMode ? Qt.CrossCursor : Qt.PointingHandCursor)
+                   : Qt.ArrowCursor
         acceptedButtons: Qt.LeftButton | Qt.RightButton
         onPressed: (m) => {
             const i = root.indexAt(m.x, m.y);
             if (i < 0) return;
-            if (root.previewMode) {
+            if (root.keymapMode) {
+                if (m.button === Qt.LeftButton) root.keySelected(i);
+            } else if (root.previewMode) {
                 if (m.button === Qt.LeftButton) root.keyTriggered(i);
+            } else if (m.button === Qt.LeftButton && (root.eyedropperMode || (m.modifiers & Qt.AltModifier))) {
+                root.eyedropRequested(i);
             } else {
+                root.strokeStarted();
                 if (m.button === Qt.RightButton) root.eraseRequested(i);
                 else root.paintRequested(i);
             }
@@ -93,7 +105,7 @@ Item {
         onPositionChanged: (m) => {
             const i = root.indexAt(m.x, m.y);
             if (i !== root.hoverIndex) root.hoverIndex = i;
-            if (!root.previewMode && pressed && i >= 0) {
+            if (!root.keymapMode && !root.previewMode && !root.eyedropperMode && !(m.modifiers & Qt.AltModifier) && pressed && i >= 0) {
                 if (m.buttons & Qt.LeftButton) root.paintRequested(i);
                 else if (m.buttons & Qt.RightButton) root.eraseRequested(i);
             }
