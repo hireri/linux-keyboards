@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+build/
+app/build/
+*.png.tmp
+ui-shot-*.png
+!app/screenshots/ui-shot-painted.png
+.DS_Store
+.cache/
+.scratch/

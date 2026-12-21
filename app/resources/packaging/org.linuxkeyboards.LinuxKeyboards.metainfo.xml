@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>org.linuxkeyboards.LinuxKeyboards</id>
+  <name>Linux Keyboards</name>
+  <summary>Native Linux keyboard lighting and keymap studio</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <description>
+    <p>
+      Configure per-key RGB lighting, built-in firmware effects, and dynamic VIA/QMK keymaps
+      from a native Qt 6 desktop application that follows your system theme.
+    </p>
+    <p>
+      Supports photorealistic per-keyboard art packs with under-keycap shader lighting as well as
+      an automatic geometry-based vector fallback for any supported board.
+    </p>
+  </description>
+  <launchable type="desktop-id">org.linuxkeyboards.LinuxKeyboards.desktop</launchable>
+  <categories>
+    <category>Settings</category>
+    <category>HardwareSettings</category>
+  </categories>
+  <developer id="org.linuxkeyboards">
+    <name>Linux Keyboards contributors</name>
+  </developer>
+  <provides>
+    <binary>linux-keyboards</binary>
+  </provides>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="0.1.0" date="2026-12-21"/>
+  </releases>
+</component>

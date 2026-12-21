@@ -1,0 +1,103 @@
+import QtQuick
+
+// The keyboard rendered from the art textures (base + per-key LUT + blurred lightmap + glow + normal),
+// as one ShaderEffect quad. Mouse hit-testing uses the key rectangles from the art.
+Item {
+    id: root
+
+    property var rects: []               // per key index: [x, y, w, h] normalised to the art
+    property var slots: []               // per key index: LED slot (for the hover highlight)
+    property int hoverIndex: -1
+    property real mixT: 1.0              // colour transition progress (0..1)
+    property bool previewMode: false     // true = live effect preview, false = per-key painter
+    property string lutSource: ""
+    property string lutPrevSource: ""
+    property string previewLutSource: ""
+    property string lightmapSource: ""
+    property string lightmapPrevSource: ""
+    property string previewLightmapSource: ""
+    property string baseSource: ""
+    property string slotSource: ""
+    property string glowSource: ""
+    property string normalSource: ""
+    property int brightness: 5           // 0..5
+    property real artW: 1596
+    property real artH: 640
+    implicitWidth: 0
+    implicitHeight: 0
+
+    signal paintRequested(int index)
+    signal eraseRequested(int index)
+    signal keyTriggered(int index)
+
+    property real scale: Math.min(width / artW, height / artH)
+    property real shownW: artW * scale
+    property real shownH: artH * scale
+
+    function indexAt(px, py) {
+        const ox = (width - shownW) / 2, oy = (height - shownH) / 2;
+        const nx = (px - ox) / shownW, ny = (py - oy) / shownH;
+        if (nx < 0 || ny < 0 || nx > 1 || ny > 1) return -1;
+        for (let i = 0; i < rects.length; i++) {
+            const r = rects[i];
+            if (nx >= r[0] && nx <= r[0] + r[2] && ny >= r[1] && ny <= r[1] + r[3]) return i;
+        }
+        return -1;
+    }
+
+    Image { id: imgBase; source: root.baseSource; visible: false }
+    Image { id: imgSlot; source: root.slotSource; visible: false }
+    Image { id: imgGlow; source: root.glowSource; visible: false }
+    Image { id: imgNormal; source: root.normalSource; visible: false }
+    Image { id: imgLut; source: root.previewMode ? root.previewLutSource : root.lutSource; asynchronous: false; cache: false; visible: false }
+    Image { id: imgLutPrev; source: root.previewMode ? root.previewLutSource : root.lutPrevSource; asynchronous: false; cache: false; visible: false }
+    Image { id: imgLightmap; source: root.previewMode ? root.previewLightmapSource : root.lightmapSource; smooth: true; asynchronous: false; cache: false; visible: false }
+    Image { id: imgLightmapPrev; source: root.previewMode ? root.previewLightmapSource : root.lightmapPrevSource; smooth: true; asynchronous: false; cache: false; visible: false }
+
+    ShaderEffect {
+        id: fx
+        x: (root.width - root.shownW) / 2
+        y: (root.height - root.shownH) / 2
+        width: root.shownW
+        height: root.shownH
+        property variant baseTex: imgBase
+        property variant slotTex: imgSlot
+        property variant lightmapTex: imgLightmap
+        property variant lightmapPrevTex: imgLightmapPrev
+        property variant glowTex: imgGlow
+        property variant normalTex: imgNormal
+        property variant lutTex: imgLut
+        property variant lutPrevTex: imgLutPrev
+        property real mixT: root.previewMode ? 1.0 : root.mixT
+        property real brightnessL: root.brightness / 5.0
+        property real hoverSlot: root.hoverIndex >= 0 ? (root.slots[root.hoverIndex] || 0) : 0
+        property size texSize: Qt.size(root.artW, root.artH)
+        fragmentShader: "qrc:/shaders/art.frag.qsb"
+    }
+
+    MouseArea {
+        anchors.fill: parent
+        hoverEnabled: true
+        cursorShape: root.hoverIndex >= 0 ? Qt.PointingHandCursor : Qt.ArrowCursor
+        acceptedButtons: Qt.LeftButton | Qt.RightButton
+        onPressed: (m) => {
+            const i = root.indexAt(m.x, m.y);
+            if (i < 0) return;
+            if (root.previewMode) {
+                if (m.button === Qt.LeftButton) root.keyTriggered(i);
+            } else {
+                if (m.button === Qt.RightButton) root.eraseRequested(i);
+                else root.paintRequested(i);
+            }
+        }
+        onPositionChanged: (m) => {
+            const i = root.indexAt(m.x, m.y);
+            if (i !== root.hoverIndex) root.hoverIndex = i;
+            if (!root.previewMode && pressed && i >= 0) {
+                if (m.buttons & Qt.LeftButton) root.paintRequested(i);
+                else if (m.buttons & Qt.RightButton) root.eraseRequested(i);
+            }
+        }
+        onExited: root.hoverIndex = -1
+    }
+}

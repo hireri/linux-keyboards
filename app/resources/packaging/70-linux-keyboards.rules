@@ -1,0 +1,4 @@
+# Epomaker Galaxy 70 (SONiX) - per-user access to the HID interfaces
+# wired:  iface 2 FF13:0001 (lighting config)
+# dongle: iface 3 FF60:0061 (per-key paint + battery)
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="05ac", ATTRS{idProduct}=="024f", MODE="0660", TAG+="uaccess"
