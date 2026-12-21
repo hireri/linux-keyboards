@@ -303,6 +303,10 @@ Dialog {
             lab.buildLog += (lab.buildLog.length > 0 ? "\n" : "") + (ok ? "✓ " : "✗ ") + msg;
             lab.toastRequested(msg, !ok);
         }
+        function onPresetsFolderChanged() {
+            lab.previewBust++;
+            lab.presetsList = bridge.installedPresets();
+        }
     }
 
     // File / folder pickers
@@ -433,6 +437,17 @@ Dialog {
                                 text: "Installed Presets"
                                 font.pixelSize: 15; font.bold: true
                                 Layout.fillWidth: true
+                            }
+                            Button {
+                                icon.name: "view-refresh"
+                                text: "Refresh"
+                                Accessible.name: "Refresh installed presets"
+                                onClicked: {
+                                    lab.previewBust++;
+                                    lab.presetsList = bridge.installedPresets();
+                                    bridge.reloadPresets();
+                                    lab.toastRequested("Presets refreshed", false);
+                                }
                             }
                             Button {
                                 icon.name: "folder-open"

@@ -13,29 +13,11 @@ Galaxy70Backend::Galaxy70Backend() {
         layout_.push_back({k.label, k.slot, 0, 0, k.x, k.y, k.w, 1.0});
     }
     auto previewForGalaxy70 = [](int id) -> PreviewKind {
-        switch (id) {
-        case 0: return PreviewKind::Off;
-        case 1: return PreviewKind::Solid;
-        case 2: return PreviewKind::ReactiveKey;
-        case 3: return PreviewKind::ReactiveFadeOff;
-        case 4: return PreviewKind::Twinkle;
-        case 5: return PreviewKind::Rain;
-        case 6: return PreviewKind::RainbowWave;
-        case 7: return PreviewKind::Breathing;
-        case 8: return PreviewKind::SpectrumCycle;
-        case 9: return PreviewKind::RippleOut;
-        case 10: return PreviewKind::ScrollingWave;
-        case 11: return PreviewKind::Marquee;
-        case 12: return PreviewKind::Pinwheel;
-        case 13: return PreviewKind::ReactiveRing;
-        case 14: return PreviewKind::ReactiveRowBeam;
-        case 15: return PreviewKind::ReactiveRipple;
-        case 16: return PreviewKind::DiagonalWave;
-        case 17: return PreviewKind::CenterPulse;
-        case 18: return PreviewKind::DiagonalBand;
-        case 19: return PreviewKind::Scanner;
-        default: return PreviewKind::None;
-        }
+        // Only Off and Solid match 1:1 on screen; proprietary firmware modes
+        // use PreviewKind::None (clean static colour preview + USB live-apply).
+        if (id == 0) return PreviewKind::Off;
+        if (id == 1) return PreviewKind::Solid;
+        return PreviewKind::None;
     };
     for (const auto &e : g70::effects()) {
         EffectSpec sp;

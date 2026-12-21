@@ -90,6 +90,11 @@ Bridge::Bridge(QObject *parent)
     previewTimer_.setInterval(33);
     connect(&previewTimer_, &QTimer::timeout, this, &Bridge::renderEffectFrame);
 
+    connect(&presetsWatcher_, &QFileSystemWatcher::directoryChanged, this, [this] {
+        emit presetsFolderChanged();
+    });
+    updatePresetsWatcher();
+
     thread_ = std::thread(&Bridge::workerLoop, this);
 }
 
@@ -108,9 +113,25 @@ void Bridge::loadSettings() {
     QSettings s;
     forceGeneric_ = s.value(QStringLiteral("display/forceGeneric"), false).toBool();
     livePreviewEnabled_ = s.value(QStringLiteral("display/livePreview"), true).toBool();
+    liveApply_ = s.value(QStringLiteral("general/liveApply"), true).toBool();
     restoreSession_ = s.value(QStringLiteral("general/restoreSession"), true).toBool();
     batteryPollSeconds_.store(std::clamp(s.value(QStringLiteral("general/batteryPollSeconds"), 15).toInt(), 5, 120));
     customPresetsDir_ = s.value(QStringLiteral("presets/customDir"), QString()).toString();
+}
+
+void Bridge::updatePresetsWatcher() {
+    const QStringList cur = presetsWatcher_.directories();
+    if (!cur.isEmpty()) presetsWatcher_.removePaths(cur);
+    const QString dir = keyboardsDir();
+    QDir().mkpath(dir);
+    presetsWatcher_.addPath(dir);
+}
+
+void Bridge::setLiveApply(bool v) {
+    if (liveApply_ == v) return;
+    liveApply_ = v;
+    QSettings().setValue(QStringLiteral("general/liveApply"), v);
+    emit settingsChanged();
 }
 
 void Bridge::setForceGeneric(bool v) {
@@ -156,7 +177,9 @@ void Bridge::setCustomPresetsDir(const QString &dir) {
     if (customPresetsDir_ == cleaned) return;
     customPresetsDir_ = cleaned;
     QSettings().setValue(QStringLiteral("presets/customDir"), cleaned);
+    updatePresetsWatcher();
     emit settingsChanged();
+    emit presetsFolderChanged();
     reloadPresets();
 }
 
@@ -192,6 +215,8 @@ void Bridge::openPresetsFolder() const {
 void Bridge::activateBackend(g70::KeyboardBackend *backend, bool offline) {
     active_ = backend;
     offlinePreview_ = offline;
+    offlineCustomPreset_ = false;
+    offlineLayout_.clear();
     info_ = active_->info();
     if (offline) info_.transport = "none";
     artPack_ = g70::ArtPack::resolve(info_.id, forceGeneric_, customPresetsDir_);
@@ -254,6 +279,8 @@ void Bridge::activateBackend(g70::KeyboardBackend *backend, bool offline) {
 void Bridge::clearBackend() {
     active_ = nullptr;
     offlinePreview_ = false;
+    offlineCustomPreset_ = false;
+    offlineLayout_.clear();
     info_ = {};
     artPack_ = {};
     keyColors_.clear();
@@ -287,6 +314,7 @@ void Bridge::openOfflinePreset(const QString &deviceId) {
     auto pack = g70::ArtPack::resolve(id.toStdString(), false, customPresetsDir_);
     active_ = galaxy70_.get();
     offlinePreview_ = true;
+    offlineCustomPreset_ = true;
     info_ = {};
     info_.id = id.toStdString();
     info_.name = pack.manifestName.isEmpty() ? id.toStdString() : pack.manifestName.toStdString();
@@ -309,6 +337,7 @@ void Bridge::openOfflinePreset(const QString &deviceId) {
     keyPos_.clear();
     keyRects_.clear();
     keyColors_.clear();
+    offlineLayout_.clear();
 
     std::vector<int> sortedSlots;
     sortedSlots.reserve(artPack_.keyRects.size());
@@ -321,6 +350,14 @@ void Bridge::openOfflinePreset(const QString &deviceId) {
         keyPos_.push_back({sl, clamp01(rc[0] + rc[2] * 0.5), clamp01(rc[1] + rc[3] * 0.5)});
         keyRects_.push_back(rc);
         keyColors_.push_back({10, 132, 255});
+        g70::KeySpec ks;
+        ks.label = "K" + std::to_string(sl);
+        ks.slot = sl;
+        ks.x = rc[0] * 16.0;
+        ks.y = rc[1] * 6.0;
+        ks.w = std::max(0.5, rc[2] * 16.0);
+        ks.h = std::max(0.5, rc[3] * 6.0);
+        offlineLayout_.push_back(std::move(ks));
     }
 
     clearUndoHistory();
@@ -908,7 +945,7 @@ QVariantList Bridge::deviceSpecs() const {
          : info_.transport == "wired" ? QStringLiteral("USB wired")
          : info_.transport == "dongle" ? QStringLiteral("2.4 GHz wireless dongle")
          : QStringLiteral("Disconnected"));
-    addRow(QStringLiteral("Keys"), QString::number(active_->layout().size()));
+    addRow(QStringLiteral("Keys"), QString::number(offlineCustomPreset_ ? offlineLayout_.size() : active_->layout().size()));
     addRow(QStringLiteral("Renderer"),
            artPack_.valid ? QStringLiteral("Art pack (%1×%2)").arg(artPack_.width).arg(artPack_.height)
                           : QStringLiteral("Generic vector fallback"));
@@ -1098,7 +1135,8 @@ QStringList Bridge::colors() const {
 QVariantList Bridge::layout() const {
     QVariantList out;
     if (!active_) return out;
-    for (const auto &k : active_->layout()) {
+    const auto &L = offlineCustomPreset_ ? offlineLayout_ : active_->layout();
+    for (const auto &k : L) {
         QVariantMap m;
         m.insert(QStringLiteral("label"), QString::fromStdString(k.label));
         m.insert(QStringLiteral("slot"), k.slot);
@@ -1375,10 +1413,10 @@ void Bridge::renderEffectFrame() {
         QColor col = Qt::black;
 
         switch (kind) {
-        case g70::PreviewKind::None:
         case g70::PreviewKind::Off:
             col = Qt::black;
             break;
+        case g70::PreviewKind::None:
         case g70::PreviewKind::Solid:
             col = previewColorful_ ? hsvColor(x * 0.85 + y * 0.15, 0.9, 1.0) : scaleColor(previewColor_, 1.0);
             break;

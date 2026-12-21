@@ -127,6 +127,12 @@ ApplicationWindow {
             sessionSaveTimer.restart();
         }
     }
+    function scheduleLiveApply() {
+        if (!win.restoringState && bridge.hasDevice && !bridge.isOfflinePreview
+                && win.activeMode === "effects" && win.transport === "wired" && bridge.liveApply) {
+            liveApplyTimer.restart();
+        }
+    }
 
     property var keyLayout: []
     property var keyColors: startupColors
@@ -209,12 +215,12 @@ ApplicationWindow {
         if (win.activeMode === "keymap" && bridge.hasKeymap && !bridge.isOfflinePreview) bridge.readKeymapLayer(win.currentLayer);
         scheduleSessionSave();
     }
-    onEffectIdChanged: { syncCurrentEffectObj(); syncEffectPreview(); scheduleSessionSave(); }
-    onEffectColorChanged: { syncEffectPreview(); scheduleSessionSave(); }
-    onSpeedChanged: { syncEffectPreview(); scheduleSessionSave(); }
-    onDirectionChanged: { syncEffectPreview(); scheduleSessionSave(); }
-    onColorfulChanged: { syncEffectPreview(); scheduleSessionSave(); }
-    onBrightnessChanged: scheduleSessionSave()
+    onEffectIdChanged: { syncCurrentEffectObj(); syncEffectPreview(); scheduleSessionSave(); scheduleLiveApply(); }
+    onEffectColorChanged: { syncEffectPreview(); scheduleSessionSave(); scheduleLiveApply(); }
+    onSpeedChanged: { syncEffectPreview(); scheduleSessionSave(); scheduleLiveApply(); }
+    onDirectionChanged: { syncEffectPreview(); scheduleSessionSave(); scheduleLiveApply(); }
+    onColorfulChanged: { syncEffectPreview(); scheduleSessionSave(); scheduleLiveApply(); }
+    onBrightnessChanged: { scheduleSessionSave(); scheduleLiveApply(); }
     onBrushChanged: scheduleSessionSave()
     onClosing: {
         if (bridge.hasDevice && bridge.restoreSession) {
@@ -232,6 +238,16 @@ ApplicationWindow {
 
     Timer { id: toastTimer; interval: 2800; onTriggered: win.toastText = "" }
     Timer { id: sessionSaveTimer; interval: 450; onTriggered: bridge.saveSessionState(win.currentUiState()) }
+    Timer {
+        id: liveApplyTimer
+        interval: 120
+        onTriggered: {
+            if (bridge.hasDevice && !bridge.isOfflinePreview && win.activeMode === "effects"
+                    && win.transport === "wired" && bridge.liveApply && !win.busy) {
+                bridge.applyEffect(win.effectId, win.effectColor, win.brightness, win.speed, win.direction, win.colorful);
+            }
+        }
+    }
     NumberAnimation { id: mixAnim; target: artKb; property: "mixT"; from: 0; to: 1; duration: 200; easing.type: Easing.OutCubic }
 
     Connections {
@@ -810,15 +826,26 @@ ApplicationWindow {
                             }
                         }
 
+                        CheckBox {
+                            visible: win.transport === "wired" && !bridge.isOfflinePreview
+                            Layout.fillWidth: true
+                            text: "Live-apply over USB"
+                            checked: bridge.liveApply
+                            onToggled: {
+                                bridge.liveApply = checked;
+                                if (checked) win.scheduleLiveApply();
+                            }
+                        }
+
                         Label {
                             visible: !win.fxHasPreview || !bridge.livePreviewEnabled
                             Layout.fillWidth: true
                             wrapMode: Text.WordWrap
                             color: win.colMuted
                             font.pixelSize: 12
-                            text: !bridge.livePreviewEnabled
-                                ? "Live effect previews are paused in Settings."
-                                : "Live preview is unavailable for this firmware effect."
+                            text: (win.transport === "wired" && !bridge.isOfflinePreview && bridge.liveApply)
+                                ? "Changes apply live on your keyboard."
+                                : "Static colour preview — firmware effect runs on keyboard."
                         }
 
                         Item { Layout.fillHeight: true }
@@ -1023,6 +1050,42 @@ ApplicationWindow {
                 onKeyTriggered: (index) => bridge.triggerPreviewKey(index)
                 onKeySelected: (index) => win.selectedKeyIndex = index
                 onHoverIndexChanged: if (visible) win.hoveredKey = hoverIndex
+            }
+
+            // Clear stage indicator badge for offline preview / live-on-keyboard / static preview
+            Rectangle {
+                readonly property string badgeText:
+                    bridge.isOfflinePreview ? "Offline preview"
+                  : (win.activeMode === "effects" && win.transport === "wired" && bridge.liveApply) ? "Live on keyboard"
+                  : (win.activeMode === "effects" && !win.fxHasPreview) ? "Static preview"
+                  : ""
+                visible: badgeText.length > 0
+                anchors.top: parent.top
+                anchors.right: parent.right
+                anchors.margins: 16
+                radius: 12
+                implicitWidth: badgeRow.implicitWidth + 18
+                implicitHeight: 24
+                color: win.alpha(win.colWindow, 0.72)
+                border.color: win.colBorderSoft
+                border.width: 1
+
+                RowLayout {
+                    id: badgeRow
+                    anchors.centerIn: parent
+                    spacing: 6
+                    Rectangle {
+                        width: 7; height: 7; radius: 4
+                        color: bridge.isOfflinePreview ? "#bf5af2"
+                             : (win.transport === "wired" && bridge.liveApply) ? "#34c759"
+                             : win.colMuted
+                    }
+                    Label {
+                        text: parent.parent.badgeText
+                        font.pixelSize: 11
+                        color: win.colText
+                    }
+                }
             }
 
             // Quiet hover readout / transient toast below the keyboard
@@ -1284,6 +1347,13 @@ ApplicationWindow {
                         text: "General"
                         font.pixelSize: 15
                         font.bold: true
+                    }
+
+                    CheckBox {
+                        Layout.fillWidth: true
+                        text: "Live-apply effects over wired USB"
+                        checked: bridge.liveApply
+                        onToggled: bridge.liveApply = checked
                     }
 
                     CheckBox {

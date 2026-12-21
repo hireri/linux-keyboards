@@ -56,22 +56,23 @@ void rgbToQmkHs(Rgb c, uint8_t &outH, uint8_t &outS) {
 }  // namespace
 
 ViaBackend::ViaBackend() {
-    // Common QMK RGB Matrix effect IDs (used when QMK RGB Matrix channel is supported)
+    // Common QMK RGB Matrix effect IDs (only Off and Solid are simulated on screen;
+    // firmware-specific animations use PreviewKind::None so we never show a wrong preview).
     effects_ = {
         {0,  "Off",                 true,  false, false, false, false, PreviewKind::Off},
         {1,  "Solid colour",        false, false, false, false, false, PreviewKind::Solid},
-        {2,  "Alphas mods",         false, false, false, false, false, PreviewKind::AlphasMods},
-        {3,  "Gradient up/down",    false, false, false, false, false, PreviewKind::GradientUD},
-        {4,  "Gradient left/right", false, false, false, false, false, PreviewKind::GradientLR},
-        {5,  "Breathing",           false, false, true,  false, false, PreviewKind::Breathing},
-        {6,  "Cycle all",           false, true,  true,  false, false, PreviewKind::SpectrumCycle},
-        {7,  "Cycle left/right",    false, true,  true,  true,  false, PreviewKind::RainbowWave},
-        {8,  "Cycle up/down",       false, true,  true,  true,  false, PreviewKind::ScrollingWave},
-        {9,  "Cycle out/in",        false, true,  true,  false, false, PreviewKind::RippleOut},
-        {10, "Cycle pinwheel",      false, true,  true,  false, false, PreviewKind::Pinwheel},
-        {11, "Raindrops",           false, true,  true,  false, false, PreviewKind::Rain},
-        {12, "Solid reactive",      false, false, true,  false, true,  PreviewKind::ReactiveKey},
-        {13, "Splash",              false, true,  true,  false, true,  PreviewKind::ReactiveRing},
+        {2,  "Alphas mods",         false, false, false, false, false, PreviewKind::None},
+        {3,  "Gradient up/down",    false, false, false, false, false, PreviewKind::None},
+        {4,  "Gradient left/right", false, false, false, false, false, PreviewKind::None},
+        {5,  "Breathing",           false, false, true,  false, false, PreviewKind::None},
+        {6,  "Cycle all",           false, true,  true,  false, false, PreviewKind::None},
+        {7,  "Cycle left/right",    false, true,  true,  true,  false, PreviewKind::None},
+        {8,  "Cycle up/down",       false, true,  true,  true,  false, PreviewKind::None},
+        {9,  "Cycle out/in",        false, true,  true,  false, false, PreviewKind::None},
+        {10, "Cycle pinwheel",      false, true,  true,  false, false, PreviewKind::None},
+        {11, "Raindrops",           false, true,  true,  false, false, PreviewKind::None},
+        {12, "Solid reactive",      false, false, true,  false, true,  PreviewKind::None},
+        {13, "Splash",              false, true,  true,  false, true,  PreviewKind::None},
     };
 }
 

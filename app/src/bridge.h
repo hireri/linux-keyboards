@@ -3,6 +3,7 @@
 #pragma once
 
 #include <QElapsedTimer>
+#include <QFileSystemWatcher>
 #include <QImage>
 #include <QObject>
 #include <QProcess>
@@ -81,6 +82,7 @@ class Bridge : public QObject {
     // Persistent application settings
     Q_PROPERTY(bool forceGeneric READ forceGeneric WRITE setForceGeneric NOTIFY settingsChanged)
     Q_PROPERTY(bool livePreviewEnabled READ livePreviewEnabled WRITE setLivePreviewEnabled NOTIFY settingsChanged)
+    Q_PROPERTY(bool liveApply READ liveApply WRITE setLiveApply NOTIFY settingsChanged)
     Q_PROPERTY(bool restoreSession READ restoreSession WRITE setRestoreSession NOTIFY settingsChanged)
     Q_PROPERTY(int batteryPollSeconds READ batteryPollSeconds WRITE setBatteryPollSeconds NOTIFY settingsChanged)
     Q_PROPERTY(QString customPresetsDir READ customPresetsDir WRITE setCustomPresetsDir NOTIFY settingsChanged)
@@ -168,6 +170,8 @@ public:
     void setForceGeneric(bool v);
     bool livePreviewEnabled() const { return livePreviewEnabled_; }
     void setLivePreviewEnabled(bool v);
+    bool liveApply() const { return liveApply_; }
+    void setLiveApply(bool v);
     bool restoreSession() const { return restoreSession_; }
     void setRestoreSession(bool v);
     int batteryPollSeconds() const { return batteryPollSeconds_.load(); }
@@ -220,11 +224,13 @@ signals:
     void settingsChanged();
     void presetBuildLog(const QString &line);
     void presetBuildFinished(bool ok, const QString &deviceId, const QString &presetDir, const QString &message);
+    void presetsFolderChanged();
 
 private:
     void activateBackend(g70::KeyboardBackend *backend, bool offline);
     void clearBackend();
     void loadSettings();
+    void updatePresetsWatcher();
     QString profilesFilePath() const;
     QString sessionFilePath() const;
     void refreshProfileList();
@@ -249,6 +255,8 @@ private:
     std::unique_ptr<g70::ViaBackend> via_;
     g70::KeyboardBackend *active_ = nullptr;
     bool offlinePreview_ = false;
+    bool offlineCustomPreset_ = false;
+    std::vector<g70::KeySpec> offlineLayout_;
     g70::DeviceInfo info_;
     g70::ArtPack artPack_;
 
@@ -274,9 +282,11 @@ private:
     // Settings
     bool forceGeneric_ = false;
     bool livePreviewEnabled_ = true;
+    bool liveApply_ = true;
     bool restoreSession_ = true;
     std::atomic<int> batteryPollSeconds_{15};
     QString customPresetsDir_;
+    QFileSystemWatcher presetsWatcher_;
     QProcess *buildProc_ = nullptr;
     QString buildingDeviceId_;
     QString buildingPresetDir_;
