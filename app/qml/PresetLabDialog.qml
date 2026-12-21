@@ -35,6 +35,7 @@ Dialog {
     property int keyRows: 5
     property int targetWidth: 1596
     property string viaJsonPath: ""
+    property bool specsExpanded: false
 
     // Optional technical specs
     property string specLayout: ""
@@ -129,6 +130,25 @@ Dialog {
         toastRequested("Filled from " + bridge.deviceName, false);
     }
 
+    function applyViaJson(path) {
+        viaJsonPath = path;
+        var info = bridge.parseViaJson(path);
+        if (!info || !info.valid) {
+            toastRequested("Could not parse via.json", true);
+            return;
+        }
+        backendKind = "via";
+        if (info.name) kbName = info.name;
+        if (info.vendorId) vendorId = info.vendorId;
+        if (info.productId) productId = info.productId;
+        if (info.rows) keyRows = info.rows;
+        if (info.layoutHint) specLayout = info.layoutHint;
+        if (info.hasEncoder && (nbExtra === "none" || nbExtra.trim().length === 0)) {
+            nbExtra = "rotary knob (unlit)";
+        }
+        toastRequested("Imported via.json" + (info.name ? (" (" + info.name + ")") : ""), false);
+    }
+
     function applyScannedFolder(folderUrl) {
         var found = bridge.scanSourceFolder(folderUrl);
         var count = 0;
@@ -138,7 +158,7 @@ Dialog {
         if (found.glow) { pathGlow = found.glow; count++; }
         if (found.normal) { pathNormal = found.normal; count++; }
         if (found.mask) { pathMask = found.mask; count++; }
-        if (found.viaJson) { viaJsonPath = found.viaJson; count++; }
+        if (found.viaJson) { applyViaJson(found.viaJson); count++; }
         if (found.manifest) {
             var m = found.manifest;
             if (m.name && !kbName) kbName = m.name;
@@ -253,7 +273,7 @@ Dialog {
         id: viaFileDialog
         title: "Select VIA layout JSON (via.json)"
         nameFilters: ["JSON files (*.json)", "All files (*)"]
-        onAccepted: lab.viaJsonPath = bridge.urlToLocalPath(selectedFile.toString())
+        onAccepted: lab.applyViaJson(bridge.urlToLocalPath(selectedFile.toString()))
     }
     FolderDialog {
         id: sourceFolderDialog
@@ -362,7 +382,7 @@ Dialog {
 
                     ColumnLayout {
                         width: step0Scroll.availableWidth
-                        spacing: 12
+                        spacing: 14
 
                         RowLayout {
                             Layout.fillWidth: true
@@ -379,12 +399,73 @@ Dialog {
                             }
                         }
 
+                        // 1. Backend first
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 12
+                            Label { text: "Backend"; color: lab.colMuted; Layout.preferredWidth: 100 }
+                            ComboBox {
+                                Layout.fillWidth: true
+                                model: ["QMK / VIA (standard via.json)", "Galaxy 70 (Sonix RGB)"]
+                                currentIndex: lab.backendKind === "galaxy70" ? 1 : 0
+                                onActivated: (idx) => lab.backendKind = (idx === 1 ? "galaxy70" : "via")
+                            }
+                        }
+
+                        // 2. Quick-fill from via.json (when VIA backend is chosen)
+                        Rectangle {
+                            Layout.fillWidth: true
+                            visible: lab.backendKind === "via"
+                            implicitHeight: viaCardCol.implicitHeight + 20
+                            radius: 8
+                            color: Qt.rgba(lab.colText.r, lab.colText.g, lab.colText.b, 0.04)
+                            border.color: lab.viaJsonPath ? "#34c759" : lab.colBorderSoft
+                            border.width: 1
+
+                            ColumnLayout {
+                                id: viaCardCol
+                                anchors.fill: parent
+                                anchors.margins: 10
+                                spacing: 6
+
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 8
+                                    ColumnLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 2
+                                        Label {
+                                            text: lab.viaJsonPath ? "VIA layout loaded" : "Import via.json to auto-fill"
+                                            font.bold: true
+                                            font.pixelSize: 12
+                                        }
+                                        Label {
+                                            Layout.fillWidth: true
+                                            text: lab.viaJsonPath
+                                                ? lab.viaJsonPath
+                                                : "Automatically fills Name, USB VID/PID, key rows, layout size, and rotary encoder."
+                                            color: lab.colMuted
+                                            font.pixelSize: 11
+                                            elide: Text.ElideMiddle
+                                            wrapMode: lab.viaJsonPath ? Text.NoWrap : Text.WordWrap
+                                        }
+                                    }
+                                    Button {
+                                        highlighted: !lab.viaJsonPath
+                                        icon.name: "document-open"
+                                        text: lab.viaJsonPath ? "Change…" : "Import via.json…"
+                                        onClicked: viaFileDialog.open()
+                                    }
+                                }
+                            }
+                        }
+
                         // Quick pick from detected HID devices
                         RowLayout {
                             Layout.fillWidth: true
                             visible: lab.hidDevices.length > 0
-                            spacing: 8
-                            Label { text: "Detected HID"; color: lab.colMuted; Layout.preferredWidth: 96 }
+                            spacing: 12
+                            Label { text: "Detected USB"; color: lab.colMuted; Layout.preferredWidth: 100 }
                             ComboBox {
                                 Layout.fillWidth: true
                                 model: {
@@ -409,13 +490,16 @@ Dialog {
                             }
                         }
 
+                        Rectangle { Layout.fillWidth: true; height: 1; color: lab.colBorderSoft }
+
+                        // 3. Core identity fields
                         GridLayout {
                             Layout.fillWidth: true
                             columns: 2
                             columnSpacing: 12
                             rowSpacing: 10
 
-                            Label { text: "Keyboard name"; color: lab.colMuted }
+                            Label { text: "Keyboard name"; color: lab.colMuted; Layout.preferredWidth: 100 }
                             TextField {
                                 Layout.fillWidth: true
                                 placeholderText: "e.g. Keychron Q1 Pro"
@@ -443,56 +527,43 @@ Dialog {
                                 }
                             }
 
-                            Label { text: "Backend & Rows"; color: lab.colMuted }
+                            Label { text: "Visual key rows"; color: lab.colMuted }
                             RowLayout {
                                 Layout.fillWidth: true
                                 spacing: 10
-                                ComboBox {
-                                    Layout.fillWidth: true
-                                    model: ["via", "galaxy70"]
-                                    currentIndex: lab.backendKind === "galaxy70" ? 1 : 0
-                                    onActivated: (idx) => lab.backendKind = (idx === 1 ? "galaxy70" : "via")
-                                }
-                                Label { text: "Rows"; color: lab.colMuted }
                                 SpinBox {
                                     from: 1; to: 10
                                     value: lab.keyRows
                                     onValueModified: lab.keyRows = value
                                 }
-                            }
-
-                            Label { text: "VIA layout JSON"; color: lab.colMuted }
-                            RowLayout {
-                                Layout.fillWidth: true
-                                spacing: 8
-                                TextField {
+                                Label {
                                     Layout.fillWidth: true
-                                    placeholderText: "Optional via.json for VIA keymap"
-                                    text: lab.viaJsonPath
-                                    onTextEdited: lab.viaJsonPath = text
-                                }
-                                Button {
-                                    icon.name: "document-open"
-                                    text: "Browse…"
-                                    onClicked: viaFileDialog.open()
+                                    text: "Used to sort keys into rows (e.g. 5 for 60%/65%, 6 for 75%/TKL)"
+                                    color: lab.colMuted
+                                    font.pixelSize: 11
+                                    wrapMode: Text.WordWrap
                                 }
                             }
                         }
 
                         Rectangle { Layout.fillWidth: true; height: 1; color: lab.colBorderSoft }
 
-                        Label {
-                            text: "Optional Technical Specs (shown in Keyboard Info)"
-                            font.pixelSize: 13; font.bold: true
+                        // 4. Collapsible Optional Technical Specs
+                        ToolButton {
+                            Layout.fillWidth: true
+                            icon.name: lab.specsExpanded ? "arrow-down" : "arrow-right"
+                            text: "Technical Specs (optional — shown in Keyboard Info)"
+                            onClicked: lab.specsExpanded = !lab.specsExpanded
                         }
 
                         GridLayout {
                             Layout.fillWidth: true
+                            visible: lab.specsExpanded
                             columns: 2
                             columnSpacing: 12
                             rowSpacing: 8
 
-                            Label { text: "Layout"; color: lab.colMuted }
+                            Label { text: "Layout"; color: lab.colMuted; Layout.preferredWidth: 100 }
                             TextField { Layout.fillWidth: true; placeholderText: "e.g. 75% (82 keys)"; text: lab.specLayout; onTextEdited: lab.specLayout = text }
 
                             Label { text: "Connectivity"; color: lab.colMuted }

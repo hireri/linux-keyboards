@@ -406,6 +406,73 @@ QVariantMap Bridge::scanSourceFolder(const QString &folderUrlOrPath) const {
     return found;
 }
 
+QVariantMap Bridge::parseViaJson(const QString &fileUrlOrPath) const {
+    QVariantMap out;
+    const QString path = urlToLocalPath(fileUrlOrPath);
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly)) return out;
+
+    const QJsonObject root = QJsonDocument::fromJson(f.readAll()).object();
+    if (root.isEmpty()) return out;
+
+    out[QStringLiteral("valid")] = true;
+    if (root.contains(QStringLiteral("name")))
+        out[QStringLiteral("name")] = root.value(QStringLiteral("name")).toString().trimmed();
+    if (root.contains(QStringLiteral("vendorId")))
+        out[QStringLiteral("vendorId")] = root.value(QStringLiteral("vendorId")).toString().trimmed();
+    if (root.contains(QStringLiteral("productId")))
+        out[QStringLiteral("productId")] = root.value(QStringLiteral("productId")).toString().trimmed();
+
+    int visualRows = 0;
+    int keyCount = 0;
+    bool hasEncoder = false;
+    const QJsonArray keymap = root.value(QStringLiteral("layouts")).toObject()
+                                  .value(QStringLiteral("keymap")).toArray();
+    for (const QJsonValue &rowVal : keymap) {
+        if (!rowVal.isArray()) continue;
+        int rowKeys = 0;
+        for (const QJsonValue &item : rowVal.toArray()) {
+            if (!item.isString()) continue;
+            const QString s = item.toString().trimmed();
+            // Encoders in VIA KLE are marked "e0", "e1", etc.
+            if (s.startsWith(QLatin1Char('e')) && s.size() >= 2 && s[1].isDigit()) {
+                hasEncoder = true;
+                continue;
+            }
+            // Skip alternate layout options (e.g. "0,0\n\n\n0,1" where option != 0)
+            const QStringList lines = s.split(QLatin1Char('\n'));
+            if (lines.size() >= 4) {
+                const QString opt = lines[3].trimmed();
+                const QStringList parts = opt.split(QLatin1Char(','));
+                if (parts.size() == 2 && parts[1].toInt() > 0) continue;
+            }
+            ++rowKeys;
+        }
+        if (rowKeys > 0) {
+            ++visualRows;
+            keyCount += rowKeys;
+        }
+    }
+
+    const int matrixRows = root.value(QStringLiteral("matrix")).toObject().value(QStringLiteral("rows")).toInt(0);
+    if (visualRows > 0) out[QStringLiteral("rows")] = visualRows;
+    else if (matrixRows > 0) out[QStringLiteral("rows")] = matrixRows;
+
+    if (keyCount > 0) {
+        QString sizeHint;
+        if (keyCount <= 52) sizeHint = QStringLiteral("40%");
+        else if (keyCount <= 64) sizeHint = QStringLiteral("60%");
+        else if (keyCount <= 72) sizeHint = QStringLiteral("65%");
+        else if (keyCount <= 86) sizeHint = QStringLiteral("75%");
+        else if (keyCount <= 92) sizeHint = QStringLiteral("TKL");
+        else sizeHint = QStringLiteral("Full-size");
+        out[QStringLiteral("keyCount")] = keyCount;
+        out[QStringLiteral("layoutHint")] = QStringLiteral("%1 (%2 keys)").arg(sizeHint).arg(keyCount);
+    }
+    out[QStringLiteral("hasEncoder")] = hasEncoder;
+    return out;
+}
+
 static QString normalizeHex4(const QString &raw) {
     QString s = raw.trimmed().toLower();
     if (s.startsWith(QStringLiteral("0x"))) s = s.mid(2);
