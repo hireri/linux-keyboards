@@ -226,6 +226,7 @@ ApplicationWindow {
     Shortcut { sequences: [StandardKey.Undo]; enabled: bridge.hasDevice && win.activeMode === "perkey" && bridge.canUndo; onActivated: bridge.undo() }
     Shortcut { sequences: [StandardKey.Redo, "Ctrl+Y"]; enabled: bridge.hasDevice && win.activeMode === "perkey" && bridge.canRedo; onActivated: bridge.redo() }
     Shortcut { sequence: "Ctrl+,"; onActivated: settingsDialog.open() }
+    Shortcut { sequence: "Ctrl+L"; onActivated: presetLabDialog.openLab() }
 
     ListModel { id: effectsModel }
 
@@ -339,6 +340,12 @@ ApplicationWindow {
                     text: "Preview Galaxy 70 offline"
                     onClicked: bridge.openOfflineDevice("galaxy70")
                 }
+
+                Button {
+                    icon.name: "applications-graphics"
+                    text: "Preset Lab"
+                    onClicked: presetLabDialog.openLab()
+                }
             }
         }
     }
@@ -378,6 +385,14 @@ ApplicationWindow {
                             font.bold: true
                             elide: Text.ElideRight
                             Layout.fillWidth: true
+                        }
+
+                        ToolButton {
+                            icon.name: "applications-graphics"
+                            implicitWidth: 28; implicitHeight: 28
+                            ToolTip.visible: hovered
+                            ToolTip.text: "Preset Lab (Ctrl+L)"
+                            onClicked: presetLabDialog.openLab()
                         }
 
                         ToolButton {
@@ -1379,6 +1394,14 @@ ApplicationWindow {
                                 showToast("Presets reloaded", false);
                             }
                         }
+                        Button {
+                            icon.name: "applications-graphics"
+                            text: "Open Preset Lab…"
+                            onClicked: {
+                                settingsDialog.close();
+                                presetLabDialog.openLab();
+                            }
+                        }
                         Item { Layout.fillWidth: true }
                     }
 
@@ -1471,6 +1494,23 @@ ApplicationWindow {
                         }
                     }
                 }
+            }
+        }
+    }
+
+    PresetLabDialog {
+        id: presetLabDialog
+        colText: win.colText
+        colMuted: win.colMuted
+        colBorder: win.colBorder
+        colBorderSoft: win.colBorderSoft
+        colAccent: win.colAccent
+        onToastRequested: (msg, isErr) => win.showToast(msg, isErr)
+        onPreviewPresetRequested: (devId) => {
+            if (bridge.hasDevice && bridge.deviceId === devId && !bridge.isOfflinePreview) {
+                bridge.reloadPresets();
+            } else {
+                bridge.openOfflinePreset(devId);
             }
         }
     }

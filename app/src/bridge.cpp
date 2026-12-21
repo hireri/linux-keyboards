@@ -1,13 +1,17 @@
 #include "bridge.h"
 
+#include <QClipboard>
 #include <QColor>
 #include <QDesktopServices>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
+#include <QGuiApplication>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QMetaObject>
+#include <QProcess>
 #include <QSettings>
 #include <QStandardPaths>
 #include <QUrl>
@@ -271,11 +275,317 @@ void Bridge::openOfflineDevice(const QString &backendId) {
     emit transportChanged(QStringLiteral("none"), -1);
 }
 
+void Bridge::openOfflinePreset(const QString &deviceId) {
+    const QString id = deviceId.trimmed().toLower();
+    if (id.isEmpty() || id == QLatin1String("05ac_024f")) {
+        openOfflineDevice(QStringLiteral("galaxy70"));
+        return;
+    }
+
+    auto pack = g70::ArtPack::resolve(id.toStdString(), false, customPresetsDir_);
+    active_ = galaxy70_.get();
+    offlinePreview_ = true;
+    info_ = {};
+    info_.id = id.toStdString();
+    info_.name = pack.manifestName.isEmpty() ? id.toStdString() : pack.manifestName.toStdString();
+    const QStringList parts = id.split(QLatin1Char('_'));
+    if (parts.size() == 2) {
+        info_.vid = uint16_t(parts[0].toUInt(nullptr, 16));
+        info_.pid = uint16_t(parts[1].toUInt(nullptr, 16));
+    }
+    info_.backend = "via";
+    info_.transport = "none";
+    info_.caps.hasPerKeyRgb = true;
+    info_.caps.hasEffects = true;
+    info_.caps.hasKeymap = false;
+    info_.caps.hasReadBack = false;
+    info_.caps.hasBattery = false;
+    artPack_ = std::move(pack);
+
+    keySlots_.clear();
+    keyPos_.clear();
+    keyRects_.clear();
+    keyColors_.clear();
+
+    std::vector<int> sortedSlots;
+    sortedSlots.reserve(artPack_.keyRects.size());
+    for (const auto &kv : artPack_.keyRects) sortedSlots.push_back(kv.first);
+    std::sort(sortedSlots.begin(), sortedSlots.end());
+
+    for (int sl : sortedSlots) {
+        const auto &rc = artPack_.keyRects.at(sl);
+        keySlots_.push_back(sl);
+        keyPos_.push_back({sl, clamp01(rc[0] + rc[2] * 0.5), clamp01(rc[1] + rc[3] * 0.5)});
+        keyRects_.push_back(rc);
+        keyColors_.push_back({10, 132, 255});
+    }
+
+    clearUndoHistory();
+    refreshProfileList();
+    rebuildLut();
+    lutPrev_ = lut_;
+    lightmapPrev_ = lightmap_;
+    previewLut_ = QImage(g70::kSlots, 1, QImage::Format_RGBA8888);
+    previewLut_.fill(Qt::black);
+    previewLightmap_ = buildLightmap(previewLut_);
+    previewColors_ = QStringList(int(keySlots_.size()), QStringLiteral("#000000"));
+
+    emit deviceChanged();
+    emit colorsReset(colors());
+    emit transportChanged(QStringLiteral("none"), -1);
+}
+
 void Bridge::closeOfflineDevice() {
     if (offlinePreview_) {
         clearBackend();
         emit transportChanged(QStringLiteral("none"), -1);
     }
+}
+
+// --------------------------------------------------------------------------- Preset Lab helpers
+QString Bridge::urlToLocalPath(const QString &urlOrPath) const {
+    const QString s = urlOrPath.trimmed();
+    if (s.startsWith(QStringLiteral("file://"))) {
+        return QUrl(s).toLocalFile();
+    }
+    return s;
+}
+
+void Bridge::copyToClipboard(const QString &text) const {
+    if (auto *cb = QGuiApplication::clipboard()) {
+        cb->setText(text);
+    }
+}
+
+void Bridge::openPath(const QString &pathOrUrl) const {
+    const QString s = pathOrUrl.trimmed();
+    if (s.startsWith(QStringLiteral("http://")) || s.startsWith(QStringLiteral("https://"))) {
+        QDesktopServices::openUrl(QUrl(s));
+    } else {
+        QDesktopServices::openUrl(QUrl::fromLocalFile(urlToLocalPath(s)));
+    }
+}
+
+QVariantMap Bridge::scanSourceFolder(const QString &folderUrlOrPath) const {
+    QVariantMap found;
+    const QString dirPath = urlToLocalPath(folderUrlOrPath);
+    QDir dir(dirPath);
+    if (!dir.exists()) return found;
+
+    auto findFirst = [&](const QStringList &candidates) -> QString {
+        for (const QString &c : candidates) {
+            if (dir.exists(c)) return dir.filePath(c);
+            QDir sub(dir.filePath(QStringLiteral("source")));
+            if (sub.exists(c)) return sub.filePath(c);
+        }
+        return {};
+    };
+
+    const QString base = findFirst({QStringLiteral("base.png"), QStringLiteral("art_base.png")});
+    const QString keys = findFirst({QStringLiteral("keys.png")});
+    const QString idmap = findFirst({QStringLiteral("idmap.png")});
+    const QString glow = findFirst({QStringLiteral("glow.png")});
+    const QString normal = findFirst({QStringLiteral("normal.png")});
+    const QString mask = findFirst({QStringLiteral("mask.png"), QStringLiteral("mask.jpeg"), QStringLiteral("mask.jpg")});
+    const QString via = findFirst({QStringLiteral("via.json")});
+
+    if (!base.isEmpty()) found[QStringLiteral("base")] = base;
+    if (!keys.isEmpty()) found[QStringLiteral("keys")] = keys;
+    if (!idmap.isEmpty()) found[QStringLiteral("idmap")] = idmap;
+    if (!glow.isEmpty()) found[QStringLiteral("glow")] = glow;
+    if (!normal.isEmpty()) found[QStringLiteral("normal")] = normal;
+    if (!mask.isEmpty()) found[QStringLiteral("mask")] = mask;
+    if (!via.isEmpty()) found[QStringLiteral("viaJson")] = via;
+
+    if (dir.exists(QStringLiteral("manifest.json"))) {
+        QFile mf(dir.filePath(QStringLiteral("manifest.json")));
+        if (mf.open(QIODevice::ReadOnly)) {
+            found[QStringLiteral("manifest")] = QJsonDocument::fromJson(mf.readAll()).object().toVariantMap();
+        }
+    }
+    return found;
+}
+
+static QString normalizeHex4(const QString &raw) {
+    QString s = raw.trimmed().toLower();
+    if (s.startsWith(QStringLiteral("0x"))) s = s.mid(2);
+    bool ok = false;
+    const uint val = s.toUInt(&ok, 16);
+    if (!ok) return {};
+    return QStringLiteral("%1").arg(val & 0xFFFFu, 4, 16, QLatin1Char('0'));
+}
+
+static bool copyOverwrite(const QString &src, const QString &dst) {
+    if (src.isEmpty() || !QFileInfo::exists(src)) return false;
+    if (QFileInfo(src).canonicalFilePath() == QFileInfo(dst).canonicalFilePath()) return true;
+    QFile::remove(dst);
+    return QFile::copy(src, dst);
+}
+
+void Bridge::compilePreset(const QVariantMap &spec) {
+    if (buildProc_ && buildProc_->state() != QProcess::NotRunning) {
+        emit presetBuildLog(QStringLiteral("A build is already running…"));
+        return;
+    }
+
+    const QString vidHex = normalizeHex4(spec.value(QStringLiteral("vendorId")).toString());
+    const QString pidHex = normalizeHex4(spec.value(QStringLiteral("productId")).toString());
+    if (vidHex.isEmpty() || pidHex.isEmpty()) {
+        emit presetBuildFinished(false, {}, {}, QStringLiteral("Invalid USB Vendor ID or Product ID (use 4-digit hex, e.g. 0x3434)"));
+        return;
+    }
+
+    const QString devId = vidHex + QLatin1Char('_') + pidHex;
+    const QString name = spec.value(QStringLiteral("name")).toString().trimmed();
+    const QString backend = spec.value(QStringLiteral("backend"), QStringLiteral("via")).toString().trimmed();
+    const int rows = std::clamp(spec.value(QStringLiteral("rows"), 5).toInt(), 1, 12);
+    const int width = std::clamp(spec.value(QStringLiteral("width"), 1596).toInt(), 400, 3200);
+
+    const QString presetDir = keyboardsDir() + QLatin1Char('/') + devId;
+    const QString srcDir = presetDir + QStringLiteral("/source");
+    QDir().mkpath(srcDir);
+
+    emit presetBuildLog(QStringLiteral("Preparing preset %1 in %2").arg(devId, presetDir));
+
+    // Copy required source PNGs
+    struct LayerDef { const char *key; const char *file; bool required; };
+    const LayerDef layers[] = {
+        {"base", "base.png", true},
+        {"keys", "keys.png", true},
+        {"idmap", "idmap.png", true},
+        {"glow", "glow.png", true},
+        {"normal", "normal.png", true},
+        {"mask", "mask.png", false},
+    };
+
+    for (const auto &l : layers) {
+        const QString srcPath = urlToLocalPath(spec.value(QString::fromLatin1(l.key)).toString());
+        if (srcPath.isEmpty()) {
+            if (l.required) {
+                emit presetBuildFinished(false, devId, presetDir,
+                    QStringLiteral("Missing required layer: %1").arg(QString::fromLatin1(l.file)));
+                return;
+            }
+            continue;
+        }
+        const QString dstPath = srcDir + QLatin1Char('/') + QString::fromLatin1(l.file);
+        if (!copyOverwrite(srcPath, dstPath)) {
+            emit presetBuildFinished(false, devId, presetDir,
+                QStringLiteral("Could not copy %1").arg(srcPath));
+            return;
+        }
+    }
+
+    const QString viaSrc = urlToLocalPath(spec.value(QStringLiteral("viaJson")).toString());
+    if (!viaSrc.isEmpty()) {
+        copyOverwrite(viaSrc, presetDir + QStringLiteral("/via.json"));
+        emit presetBuildLog(QStringLiteral("Copied via.json"));
+    }
+
+    // Write manifest.json
+    QJsonObject manifest;
+    manifest[QStringLiteral("id")] = devId;
+    manifest[QStringLiteral("name")] = name.isEmpty() ? devId : name;
+    manifest[QStringLiteral("vendorId")] = QStringLiteral("0x") + vidHex;
+    manifest[QStringLiteral("productId")] = QStringLiteral("0x") + pidHex;
+    manifest[QStringLiteral("backend")] = backend;
+    manifest[QStringLiteral("rows")] = rows;
+    manifest[QStringLiteral("width")] = width;
+    manifest[QStringLiteral("height")] = 0;
+
+    const QVariantMap specsMap = spec.value(QStringLiteral("specs")).toMap();
+    QJsonObject specsObj;
+    for (auto it = specsMap.begin(); it != specsMap.end(); ++it) {
+        const QString v = it.value().toString().trimmed();
+        if (!v.isEmpty()) specsObj[it.key()] = v;
+    }
+    if (!specsObj.isEmpty()) manifest[QStringLiteral("specs")] = specsObj;
+
+    {
+        QFile mf(presetDir + QStringLiteral("/manifest.json"));
+        if (!mf.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+            emit presetBuildFinished(false, devId, presetDir, QStringLiteral("Failed to write manifest.json"));
+            return;
+        }
+        mf.write(QJsonDocument(manifest).toJson(QJsonDocument::Indented));
+    }
+
+    // Extract bundled build_art.py to temp dir so Preset Lab works standalone
+    const QString scriptPath = QStandardPaths::writableLocation(QStandardPaths::TempLocation)
+                             + QStringLiteral("/linux-keyboards-build_art.py");
+    {
+        QFile res(QStringLiteral(":/resources/build_art.py"));
+        if (!res.open(QIODevice::ReadOnly)) {
+            emit presetBuildFinished(false, devId, presetDir, QStringLiteral("Bundled build_art.py resource missing"));
+            return;
+        }
+        QFile out(scriptPath);
+        if (!out.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+            emit presetBuildFinished(false, devId, presetDir, QStringLiteral("Could not write temporary build_art.py"));
+            return;
+        }
+        out.write(res.readAll());
+    }
+
+    buildingDeviceId_ = devId;
+    buildingPresetDir_ = presetDir;
+
+    if (!buildProc_) {
+        buildProc_ = new QProcess(this);
+        buildProc_->setProcessChannelMode(QProcess::MergedChannels);
+        connect(buildProc_, &QProcess::readyReadStandardOutput, this, [this] {
+            const QString chunk = QString::fromUtf8(buildProc_->readAllStandardOutput());
+            for (const QString &line : chunk.split(QLatin1Char('\n'), Qt::SkipEmptyParts)) {
+                emit presetBuildLog(line);
+            }
+        });
+        connect(buildProc_, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), this,
+                [this](int code, QProcess::ExitStatus st) {
+                    const QString rem = QString::fromUtf8(buildProc_->readAllStandardOutput()).trimmed();
+                    if (!rem.isEmpty()) emit presetBuildLog(rem);
+                    const bool ok = (st == QProcess::NormalExit && code == 0);
+                    if (ok) {
+                        reloadPresets();
+                        emit presetBuildFinished(true, buildingDeviceId_, buildingPresetDir_,
+                                                 QStringLiteral("Compiled & installed %1").arg(buildingDeviceId_));
+                    } else {
+                        emit presetBuildFinished(false, buildingDeviceId_, buildingPresetDir_,
+                                                 QStringLiteral("build_art.py failed (exit %1). Ensure python3, pillow, numpy, and scipy are installed.").arg(code));
+                    }
+                });
+    }
+
+    emit presetBuildLog(QStringLiteral("Running python3 build_art.py %1 …").arg(presetDir));
+    buildProc_->start(QStringLiteral("python3"), {scriptPath, presetDir});
+}
+
+QString Bridge::exportPresetForPr(const QString &deviceId, const QString &destFolderUrlOrPath) const {
+    const QString id = deviceId.trimmed().toLower();
+    const QString srcDir = keyboardsDir() + QLatin1Char('/') + id;
+    const QString destRoot = urlToLocalPath(destFolderUrlOrPath);
+    if (id.isEmpty() || destRoot.isEmpty() || !QDir(srcDir).exists()) return {};
+
+    const QString targetDir = QDir(destRoot).exists(QStringLiteral("keyboards"))
+                            ? (destRoot + QStringLiteral("/keyboards/") + id)
+                            : (destRoot + QLatin1Char('/') + id);
+    QDir().mkpath(targetDir);
+
+    const QStringList runtimeFiles = {
+        QStringLiteral("manifest.json"),
+        QStringLiteral("art_base.png"),
+        QStringLiteral("art_slot.png"),
+        QStringLiteral("art_glow.png"),
+        QStringLiteral("art_normal.png"),
+        QStringLiteral("keyrects.json"),
+        QStringLiteral("via.json")
+    };
+    for (const QString &f : runtimeFiles) {
+        const QString s = srcDir + QLatin1Char('/') + f;
+        if (QFileInfo::exists(s)) {
+            copyOverwrite(s, targetDir + QLatin1Char('/') + f);
+        }
+    }
+    return targetDir;
 }
 
 // --------------------------------------------------------------------------- undo / redo

@@ -20,8 +20,8 @@ set(BACKEND_SOURCES
 set(CORE_SOURCES src/main.cpp ${BACKEND_SOURCES})
 
 # files that go into the binary: QML, data, art textures
-set(APP_QML qml/Main.qml qml/ArtKeyboard.qml qml/GenericKeyboard.qml)
-set(APP_DATA resources/galaxy70_perkey_backup.json resources/icons/org.linuxkeyboards.LinuxKeyboards.svg)
+set(APP_QML qml/Main.qml qml/ArtKeyboard.qml qml/GenericKeyboard.qml qml/PresetLabDialog.qml)
+set(APP_DATA resources/galaxy70_perkey_backup.json resources/icons/org.linuxkeyboards.LinuxKeyboards.svg resources/build_art.py)
 
 # shared helper: add the qrc resources and the compiled keyboard shader to a target
 function(lk_add_resources target)

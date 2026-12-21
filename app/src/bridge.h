@@ -5,6 +5,7 @@
 #include <QElapsedTimer>
 #include <QImage>
 #include <QObject>
+#include <QProcess>
 #include <QQuickImageProvider>
 #include <QStringList>
 #include <QTimer>
@@ -105,9 +106,18 @@ public:
 
     // Offline preview & preset management
     Q_INVOKABLE void openOfflineDevice(const QString &backendId = QStringLiteral("galaxy70"));
+    Q_INVOKABLE void openOfflinePreset(const QString &deviceId);
     Q_INVOKABLE void closeOfflineDevice();
     Q_INVOKABLE void reloadPresets();
     Q_INVOKABLE void openPresetsFolder() const;
+
+    // Preset Lab helpers
+    Q_INVOKABLE void copyToClipboard(const QString &text) const;
+    Q_INVOKABLE void openPath(const QString &pathOrUrl) const;
+    Q_INVOKABLE QVariantMap scanSourceFolder(const QString &folderUrlOrPath) const;
+    Q_INVOKABLE void compilePreset(const QVariantMap &spec);
+    Q_INVOKABLE QString exportPresetForPr(const QString &deviceId, const QString &destFolderUrlOrPath) const;
+    Q_INVOKABLE QString urlToLocalPath(const QString &urlOrPath) const;
 
     // Undo / redo
     Q_INVOKABLE void beginStroke();
@@ -204,6 +214,8 @@ signals:
     void profilesChanged();
     void undoChanged();
     void settingsChanged();
+    void presetBuildLog(const QString &line);
+    void presetBuildFinished(bool ok, const QString &deviceId, const QString &presetDir, const QString &message);
 
 private:
     void activateBackend(g70::KeyboardBackend *backend, bool offline);
@@ -260,6 +272,9 @@ private:
     bool restoreSession_ = true;
     std::atomic<int> batteryPollSeconds_{15};
     QString customPresetsDir_;
+    QProcess *buildProc_ = nullptr;
+    QString buildingDeviceId_;
+    QString buildingPresetDir_;
 
     // Effect preview state
     bool previewActive_ = false;
