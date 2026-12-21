@@ -982,6 +982,7 @@ ApplicationWindow {
                 normalSource: bridge.artNormalUrl
                 artW: bridge.artWidth
                 artH: bridge.artHeight
+                artVersion: bridge.artVersion
                 rects: win.keyRects
                 slots: win.keySlots
                 brightness: win.brightness

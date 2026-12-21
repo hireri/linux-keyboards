@@ -25,6 +25,13 @@ Item {
     property int brightness: 5           // 0..5
     property real artW: 1596
     property real artH: 640
+    property int artVersion: 0
+    onArtVersionChanged: {
+        imgBase.source = ""; imgBase.source = root.baseSource;
+        imgSlot.source = ""; imgSlot.source = root.slotSource;
+        imgGlow.source = ""; imgGlow.source = root.glowSource;
+        imgNormal.source = ""; imgNormal.source = root.normalSource;
+    }
     implicitWidth: 0
     implicitHeight: 0
 
@@ -50,10 +57,10 @@ Item {
         return -1;
     }
 
-    Image { id: imgBase; source: root.baseSource; visible: false }
-    Image { id: imgSlot; source: root.slotSource; visible: false }
-    Image { id: imgGlow; source: root.glowSource; visible: false }
-    Image { id: imgNormal; source: root.normalSource; visible: false }
+    Image { id: imgBase; source: root.baseSource; cache: false; visible: false }
+    Image { id: imgSlot; source: root.slotSource; cache: false; visible: false }
+    Image { id: imgGlow; source: root.glowSource; cache: false; visible: false }
+    Image { id: imgNormal; source: root.normalSource; cache: false; visible: false }
     Image { id: imgLut; source: root.previewMode ? root.previewLutSource : root.lutSource; asynchronous: false; cache: false; visible: false }
     Image { id: imgLutPrev; source: root.previewMode ? root.previewLutSource : root.lutPrevSource; asynchronous: false; cache: false; visible: false }
     Image { id: imgLightmap; source: root.previewMode ? root.previewLightmapSource : root.lightmapSource; smooth: true; asynchronous: false; cache: false; visible: false }

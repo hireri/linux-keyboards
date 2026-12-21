@@ -70,6 +70,7 @@ class Bridge : public QObject {
     Q_PROPERTY(QString artNormalUrl READ artNormalUrl NOTIFY deviceChanged)
     Q_PROPERTY(int artWidth READ artWidth NOTIFY deviceChanged)
     Q_PROPERTY(int artHeight READ artHeight NOTIFY deviceChanged)
+    Q_PROPERTY(int artVersion READ artVersion NOTIFY deviceChanged)
 
     // Profiles & undo/redo
     Q_PROPERTY(QStringList profileNames READ profileNames NOTIFY profilesChanged)
@@ -156,6 +157,7 @@ public:
     QString artNormalUrl() const { return artPack_.normalUrl; }
     int artWidth() const { return artPack_.width; }
     int artHeight() const { return artPack_.height; }
+    int artVersion() const { return artVersion_; }
 
     QStringList profileNames() const { return profileNames_; }
     QString activeProfile() const { return activeProfile_; }
@@ -258,6 +260,7 @@ private:
     QImage lightmap_, lightmapPrev_, previewLightmap_;
     QStringList previewColors_;
     int lutVersion_ = 0, lutPrevVersion_ = 0, previewLutVersion_ = 0;
+    int artVersion_ = 0;
 
     // Undo / redo history
     std::vector<std::vector<g70::Rgb>> undoStack_;

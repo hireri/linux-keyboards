@@ -163,6 +163,7 @@ void Bridge::setCustomPresetsDir(const QString &dir) {
 void Bridge::reloadPresets() {
     if (!active_) return;
     artPack_ = g70::ArtPack::resolve(info_.id, forceGeneric_, customPresetsDir_);
+    ++artVersion_;
 
     const auto &L = active_->layout();
     double maxX = 1.0, maxY = 1.0;
@@ -194,6 +195,7 @@ void Bridge::activateBackend(g70::KeyboardBackend *backend, bool offline) {
     info_ = active_->info();
     if (offline) info_.transport = "none";
     artPack_ = g70::ArtPack::resolve(info_.id, forceGeneric_, customPresetsDir_);
+    ++artVersion_;
 
     const auto &L = active_->layout();
     double maxX = 1.0, maxY = 1.0;
@@ -301,6 +303,7 @@ void Bridge::openOfflinePreset(const QString &deviceId) {
     info_.caps.hasReadBack = false;
     info_.caps.hasBattery = false;
     artPack_ = std::move(pack);
+    ++artVersion_;
 
     keySlots_.clear();
     keyPos_.clear();
