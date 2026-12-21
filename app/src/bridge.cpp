@@ -473,6 +473,58 @@ QVariantMap Bridge::parseViaJson(const QString &fileUrlOrPath) const {
     return out;
 }
 
+QVariantList Bridge::installedPresets() const {
+    QVariantList list;
+    QDir root(keyboardsDir());
+    if (!root.exists()) return list;
+
+    const QStringList dirs = root.entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name);
+    for (const QString &entry : dirs) {
+        const QString dirPath = root.filePath(entry);
+        QDir d(dirPath);
+        const QString manifestPath = d.filePath(QStringLiteral("manifest.json"));
+        const QString artBasePath = d.filePath(QStringLiteral("art_base.png"));
+        if (!QFileInfo::exists(manifestPath) && !QFileInfo::exists(artBasePath)) continue;
+
+        QJsonObject m;
+        QFile mf(manifestPath);
+        if (mf.open(QIODevice::ReadOnly)) {
+            m = QJsonDocument::fromJson(mf.readAll()).object();
+        }
+
+        const QString id = m.value(QStringLiteral("id")).toString(entry);
+        QVariantMap item;
+        item[QStringLiteral("id")] = id;
+        item[QStringLiteral("name")] = m.value(QStringLiteral("name")).toString(id);
+        item[QStringLiteral("vendorId")] = m.value(QStringLiteral("vendorId")).toString();
+        item[QStringLiteral("productId")] = m.value(QStringLiteral("productId")).toString();
+        item[QStringLiteral("backend")] = m.value(QStringLiteral("backend")).toString(QStringLiteral("via"));
+        item[QStringLiteral("rows")] = m.value(QStringLiteral("rows")).toInt(id == QLatin1String("05ac_024f") ? 6 : 5);
+        item[QStringLiteral("keys")] = m.value(QStringLiteral("keys")).toInt(0);
+        item[QStringLiteral("ledOrientation")] = m.value(QStringLiteral("ledOrientation")).toString(QStringLiteral("south"));
+        item[QStringLiteral("dir")] = dirPath;
+        item[QStringLiteral("baseImage")] = QFileInfo::exists(artBasePath) ? artBasePath : QString();
+        item[QStringLiteral("viaJson")] = QFileInfo::exists(d.filePath(QStringLiteral("via.json")))
+                                        ? d.filePath(QStringLiteral("via.json")) : QString();
+        item[QStringLiteral("specs")] = m.value(QStringLiteral("specs")).toObject().toVariantMap();
+
+        // Source PNGs (if present in source/)
+        QVariantMap src;
+        QDir sdir(d.filePath(QStringLiteral("source")));
+        auto pick = [&](const char *k, const QString &f) {
+            if (sdir.exists(f)) src[QString::fromLatin1(k)] = sdir.filePath(f);
+        };
+        pick("base", QStringLiteral("base.png"));
+        pick("idmap", QStringLiteral("idmap.png"));
+        pick("glow", QStringLiteral("glow.png"));
+        pick("normal", QStringLiteral("normal.png"));
+        item[QStringLiteral("source")] = src;
+
+        list.push_back(item);
+    }
+    return list;
+}
+
 static QString normalizeHex4(const QString &raw) {
     QString s = raw.trimmed().toLower();
     if (s.startsWith(QStringLiteral("0x"))) s = s.mid(2);

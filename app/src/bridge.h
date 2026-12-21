@@ -116,6 +116,7 @@ public:
     Q_INVOKABLE void openPath(const QString &pathOrUrl) const;
     Q_INVOKABLE QVariantMap scanSourceFolder(const QString &folderUrlOrPath) const;
     Q_INVOKABLE QVariantMap parseViaJson(const QString &fileUrlOrPath) const;
+    Q_INVOKABLE QVariantList installedPresets() const;
     Q_INVOKABLE void compilePreset(const QVariantMap &spec);
     Q_INVOKABLE QString exportPresetForPr(const QString &deviceId, const QString &destFolderUrlOrPath) const;
     Q_INVOKABLE QString urlToLocalPath(const QString &urlOrPath) const;

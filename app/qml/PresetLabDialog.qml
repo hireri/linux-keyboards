@@ -24,9 +24,10 @@ Dialog {
     signal toastRequested(string message, bool isError)
     signal previewPresetRequested(string deviceId)
 
-    // Wizard state
+    // Wizard state (0 = Library, 1 = Identity, 2 = Prompt, 3 = Layers, 4 = Compile)
     property int stepIndex: 0
     property var hidDevices: []
+    property var presetsList: []
 
     // Step 1: Identity & Specs
     property string kbName: ""
@@ -79,13 +80,11 @@ Dialog {
         "frosted acrylic / translucent polycarbonate"
     ]
 
-    // Step 3: Source layer paths
+    // Step 3: Source layer paths (keys & mask removed from UI; glow & normal are optional)
     property string pathBase: ""
-    property string pathKeys: ""
     property string pathIdmap: ""
     property string pathGlow: ""
     property string pathNormal: ""
-    property string pathMask: ""
 
     // Step 4: Build state
     property bool building: false
@@ -112,10 +111,61 @@ Dialog {
 
     function openLab() {
         hidDevices = bridge.detectedHidDevices();
-        if (kbName.length === 0 && bridge.hasDevice) {
-            prefillFromActiveDevice();
-        }
+        presetsList = bridge.installedPresets();
+        stepIndex = presetsList.length > 0 ? 0 : 1;
         open();
+    }
+
+    function resetForNewPreset() {
+        kbName = "";
+        vendorId = "";
+        productId = "";
+        backendKind = "via";
+        keyRows = 5;
+        viaJsonPath = "";
+        specLayout = ""; specConnectivity = ""; specBattery = "";
+        specCase = ""; specMounting = ""; specSwitches = ""; specPolling = "";
+        nbLedIndex = 0; nbKeycapIndex = 0; nbPlateIndex = 0; nbCaseIndex = 0;
+        nbExtra = "none"; nbCustomLighting = false;
+        pathBase = ""; pathIdmap = ""; pathGlow = ""; pathNormal = "";
+        buildOk = false; buildLog = ""; builtDeviceId = ""; builtPresetDir = "";
+        if (bridge.hasDevice && !bridge.isOfflinePreview) prefillFromActiveDevice();
+        stepIndex = 1;
+    }
+
+    function loadPresetForEditing(preset) {
+        if (!preset) return;
+        kbName = preset.name || preset.id || "";
+        vendorId = preset.vendorId || "";
+        productId = preset.productId || "";
+        backendKind = preset.backend || "via";
+        keyRows = preset.rows || 5;
+        viaJsonPath = preset.viaJson || "";
+        var ori = (preset.ledOrientation || "south").toLowerCase();
+        nbLedIndex = (ori === "north") ? 1 : (ori === "center" ? 2 : 0);
+
+        var sp = preset.specs || {};
+        specLayout = sp.layout || "";
+        specConnectivity = sp.connectivity || "";
+        specBattery = sp.battery || "";
+        specCase = sp.caseMaterial || "";
+        specMounting = sp.mounting || "";
+        specSwitches = sp.switches || "";
+        specPolling = sp.pollingRate || "";
+
+        var src = preset.source || {};
+        pathBase = src.base || "";
+        pathIdmap = src.idmap || "";
+        pathGlow = src.glow || "";
+        pathNormal = src.normal || "";
+        nbCustomLighting = (pathGlow.length > 0 || pathNormal.length > 0);
+
+        builtDeviceId = preset.id || "";
+        builtPresetDir = preset.dir || "";
+        buildOk = !!preset.baseImage;
+        buildLog = "";
+        stepIndex = 1;
+        toastRequested("Loaded " + kbName + " for editing", false);
     }
 
     function prefillFromActiveDevice() {
@@ -154,11 +204,9 @@ Dialog {
         var found = bridge.scanSourceFolder(folderUrl);
         var count = 0;
         if (found.base) { pathBase = found.base; count++; }
-        if (found.keys) { pathKeys = found.keys; count++; }
         if (found.idmap) { pathIdmap = found.idmap; count++; }
         if (found.glow) { pathGlow = found.glow; count++; }
         if (found.normal) { pathNormal = found.normal; count++; }
-        if (found.mask) { pathMask = found.mask; count++; }
         if (found.viaJson) { applyViaJson(found.viaJson); count++; }
         if (found.manifest) {
             var m = found.manifest;
@@ -188,12 +236,8 @@ Dialog {
             optionalLines += "\n" + idx + ". `glow.png` (Transparent PNG / RGBA): ONLY the pure white (#FFFFFF) RGB lighting pass with varying alpha, strictly following the KEYBOARD HARDWARE SPEC above. Imagine every key's LED is set to full-brightness white: bias each key's hotspot toward the specified LED orientation (bottom edge for south-facing, top edge for north-facing), show soft white light peeking out of switch gaps and reflecting off the plate/lower skirts/inner case walls, and match the specified keycap type (opaque tops stay fully transparent; shine-through lights only legends; pudding/clear lights skirts or bodies). Keep outer background and unlit hardware transparent; no colour tint, no keyboard texture, no dark shadows.";
             idx++;
             optionalLines += "\n" + idx + ". `normal.png` (Opaque PNG): Clean OpenGL tangent-space normal map (+X right in Red, +Y up in Green, +Z toward camera in Blue). Flat case surfaces, gaps, and flat keycap tops must be neutral flat blue (128, 128, 255); all four sloped keycap bevels, concave dishes, and recessed inner case walls must encode smooth outward-tilting normals. No diffuse colour, lighting, shadows, grain, or legends.";
-            idx++;
         }
-        if (nbIncludeMask) {
-            optionalLines += "\n" + idx + ". `mask.png` (Opaque B&W): Pure black (#000000) ONLY in the dark recessed switch gaps between keycaps and around inner case cutouts, pure white (#FFFFFF) everywhere else. No shading, no legends, no grey gradients.";
-        }
-        var total = 2 + (nbCustomLighting ? 2 : 0) + (nbIncludeMask ? 1 : 0);
+        var total = 2 + (nbCustomLighting ? 2 : 0);
         return buildSpecBlock() + "\n\n"
              + "From the attached top-down keyboard product photo, generate " + total + " separate, pixel-for-pixel aligned PNG images at the exact same resolution, framing, and keycap positions (do not crop, resize, rotate, or shift any key between outputs):\n\n"
              + "1. `base.png` (Transparent PNG / RGBA): Clean cutout of the unlit keyboard chassis, keycaps, and knobs/badges on true transparency. Remove all desk background, drop shadows, and outer glow. Do not alter any keycap, legend, or colour.\n"
@@ -215,11 +259,9 @@ Dialog {
             ledOrientation: (nbLedIndex === 0 ? "south" : nbLedIndex === 1 ? "north" : "center"),
             viaJson: viaJsonPath,
             base: pathBase,
-            keys: pathKeys,
             idmap: pathIdmap,
             glow: pathGlow,
             normal: pathNormal,
-            mask: pathMask,
             specs: {
                 layout: specLayout,
                 connectivity: specConnectivity,
@@ -254,7 +296,10 @@ Dialog {
             lab.buildOk = ok;
             lab.builtDeviceId = devId;
             lab.builtPresetDir = dir;
-            if (ok) lab.previewBust++;
+            if (ok) {
+                lab.previewBust++;
+                lab.presetsList = bridge.installedPresets();
+            }
             lab.buildLog += (lab.buildLog.length > 0 ? "\n" : "") + (ok ? "✓ " : "✗ ") + msg;
             lab.toastRequested(msg, !ok);
         }
@@ -269,11 +314,9 @@ Dialog {
         onAccepted: {
             var p = bridge.urlToLocalPath(selectedFile.toString());
             if (lab.activeLayerTarget === "base") lab.pathBase = p;
-            else if (lab.activeLayerTarget === "keys") lab.pathKeys = p;
             else if (lab.activeLayerTarget === "idmap") lab.pathIdmap = p;
             else if (lab.activeLayerTarget === "glow") lab.pathGlow = p;
             else if (lab.activeLayerTarget === "normal") lab.pathNormal = p;
-            else if (lab.activeLayerTarget === "mask") lab.pathMask = p;
         }
     }
     FileDialog {
@@ -317,7 +360,8 @@ Dialog {
 
             Repeater {
                 model: [
-                    { title: "1. Identity & Specs", icon: "input-keyboard" },
+                    { title: "Presets", icon: "view-list-icons" },
+                    { title: "1. Identity", icon: "input-keyboard" },
                     { title: "2. Prompt Builder", icon: "document-edit" },
                     { title: "3. Source Layers", icon: "folder-pictures" },
                     { title: "4. Compile & PR", icon: "system-run" }
@@ -327,7 +371,11 @@ Dialog {
                     text: modelData.title
                     icon.name: modelData.icon
                     highlighted: lab.stepIndex === index
-                    onClicked: lab.stepIndex = index
+                    Accessible.name: modelData.title
+                    onClicked: {
+                        if (index === 0) lab.presetsList = bridge.installedPresets();
+                        lab.stepIndex = index;
+                    }
                 }
             }
 
@@ -369,7 +417,129 @@ Dialog {
                 clip: true
                 currentIndex: lab.stepIndex
 
-                // ====================================================== Step 0: Identity & Specs
+                // ====================================================== Page 0: Installed Presets Library
+                ScrollView {
+                    id: libraryScroll
+                    clip: true
+                    ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+
+                    ColumnLayout {
+                        width: libraryScroll.availableWidth
+                        spacing: 12
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Label {
+                                text: "Installed Presets"
+                                font.pixelSize: 15; font.bold: true
+                                Layout.fillWidth: true
+                            }
+                            Button {
+                                icon.name: "folder-open"
+                                text: "Open folder"
+                                onClicked: bridge.openPresetsFolder()
+                            }
+                            Button {
+                                highlighted: true
+                                icon.name: "list-add"
+                                text: "New preset"
+                                onClicked: lab.resetForNewPreset()
+                            }
+                        }
+
+                        Label {
+                            visible: lab.presetsList.length === 0
+                            Layout.fillWidth: true
+                            Layout.topMargin: 24
+                            horizontalAlignment: Text.AlignHCenter
+                            color: lab.colMuted
+                            text: "No presets installed yet. Click \"New preset\" to create one."
+                        }
+
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 0
+
+                            Repeater {
+                                model: lab.presetsList
+                                delegate: ColumnLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 0
+
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        Layout.topMargin: 10
+                                        Layout.bottomMargin: 10
+                                        spacing: 14
+
+                                        Rectangle {
+                                            width: 120; height: 52; radius: 6
+                                            color: Qt.rgba(0, 0, 0, 0.25)
+                                            clip: true
+                                            Image {
+                                                anchors.fill: parent
+                                                anchors.margins: 4
+                                                fillMode: Image.PreserveAspectFit
+                                                cache: false
+                                                asynchronous: true
+                                                source: modelData.baseImage
+                                                    ? ("file://" + modelData.baseImage + "?v=" + lab.previewBust)
+                                                    : ""
+                                            }
+                                        }
+
+                                        ColumnLayout {
+                                            Layout.fillWidth: true
+                                            spacing: 3
+                                            Label {
+                                                text: modelData.name
+                                                font.bold: true
+                                                font.pixelSize: 13
+                                                Layout.fillWidth: true
+                                                elide: Text.ElideRight
+                                            }
+                                            Label {
+                                                text: modelData.id + "  ·  " + modelData.backend
+                                                    + (modelData.keys > 0 ? ("  ·  " + modelData.keys + " keys") : "")
+                                                font.family: "monospace"
+                                                font.pixelSize: 11
+                                                color: lab.colMuted
+                                                Layout.fillWidth: true
+                                                elide: Text.ElideRight
+                                            }
+                                        }
+
+                                        Button {
+                                            icon.name: "view-preview"
+                                            text: "Preview"
+                                            Accessible.name: "Preview " + modelData.name
+                                            onClicked: {
+                                                lab.previewPresetRequested(modelData.id);
+                                                lab.close();
+                                            }
+                                        }
+
+                                        Button {
+                                            icon.name: "document-edit"
+                                            text: "Edit"
+                                            Accessible.name: "Edit " + modelData.name
+                                            onClicked: lab.loadPresetForEditing(modelData)
+                                        }
+                                    }
+
+                                    Rectangle {
+                                        Layout.fillWidth: true
+                                        height: 1
+                                        color: lab.colBorderSoft
+                                        visible: index < lab.presetsList.length - 1
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // ====================================================== Page 1: Identity & Specs
                 ScrollView {
                     id: step0Scroll
                     clip: true
@@ -577,7 +747,10 @@ Dialog {
                                 Layout.fillWidth: true
                                 model: lab.nbKeycapOptions
                                 currentIndex: lab.nbKeycapIndex
-                                onActivated: (i) => lab.nbKeycapIndex = i
+                                onActivated: (i) => {
+                                    lab.nbKeycapIndex = i;
+                                    if (i > 0) lab.nbCustomLighting = true;
+                                }
                             }
 
                             Label { text: "Switch plate"; color: lab.colMuted }
@@ -612,13 +785,6 @@ Dialog {
                             onToggled: lab.nbCustomLighting = checked
                         }
 
-                        CheckBox {
-                            Layout.fillWidth: true
-                            text: "Include optional mask.png"
-                            checked: lab.nbIncludeMask
-                            onToggled: lab.nbIncludeMask = checked
-                        }
-
                         Rectangle { Layout.fillWidth: true; height: 1; color: lab.colBorderSoft }
 
                         RowLayout {
@@ -644,7 +810,7 @@ Dialog {
                                 onClicked: {
                                     bridge.copyToClipboard(lab.buildFullPrompt());
                                     lab.toastRequested("Prompt copied — drop your generated PNGs here", false);
-                                    lab.stepIndex = 2;
+                                    lab.stepIndex = 3;
                                 }
                             }
                         }
@@ -712,10 +878,8 @@ Dialog {
                                 model: [
                                     { key: "base",   label: "base.png",   desc: "Unlit cutout (RGBA)",        req: true,  path: lab.pathBase },
                                     { key: "idmap",  label: "idmap.png",  desc: "Flat colour per key",        req: true,  path: lab.pathIdmap },
-                                    { key: "keys",   label: "keys.png",   desc: "Isolated keycaps (RGBA)",    req: false, path: lab.pathKeys },
                                     { key: "glow",   label: "glow.png",   desc: "White emissive light pass",  req: false, path: lab.pathGlow },
-                                    { key: "normal", label: "normal.png", desc: "Tangent-space normals",      req: false, path: lab.pathNormal },
-                                    { key: "mask",   label: "mask.png",   desc: "B&W switch gap mask",        req: false, path: lab.pathMask }
+                                    { key: "normal", label: "normal.png", desc: "Tangent-space normals",      req: false, path: lab.pathNormal }
                                 ]
                                 delegate: ColumnLayout {
                                     Layout.fillWidth: true
@@ -768,9 +932,22 @@ Dialog {
                                             }
                                         }
 
+                                        ToolButton {
+                                            visible: !modelData.req && modelData.path.length > 0
+                                            icon.name: "edit-clear"
+                                            ToolTip.visible: hovered
+                                            ToolTip.text: "Clear optional layer (use auto-generated)"
+                                            Accessible.name: "Clear " + modelData.label
+                                            onClicked: {
+                                                if (modelData.key === "glow") lab.pathGlow = "";
+                                                else if (modelData.key === "normal") lab.pathNormal = "";
+                                            }
+                                        }
+
                                         Button {
                                             icon.name: "document-open"
                                             text: "Browse…"
+                                            Accessible.name: "Browse for " + modelData.label
                                             onClicked: {
                                                 lab.activeLayerTarget = modelData.key;
                                                 layerFileDialog.open();
@@ -782,7 +959,7 @@ Dialog {
                                         Layout.fillWidth: true
                                         height: 1
                                         color: lab.colBorderSoft
-                                        visible: index < 5
+                                        visible: index < 3
                                     }
                                 }
                             }
@@ -967,7 +1144,7 @@ Dialog {
                 Button {
                     icon.name: "go-next"
                     text: "Next"
-                    visible: lab.stepIndex < 3
+                    visible: lab.stepIndex > 0 && lab.stepIndex < 4
                     highlighted: true
                     onClicked: lab.stepIndex++
                 }
