@@ -336,14 +336,8 @@ ApplicationWindow {
                 }
 
                 Button {
-                    icon.name: "input-keyboard"
-                    text: "Preview Galaxy 70 offline"
-                    onClicked: bridge.openOfflineDevice("galaxy70")
-                }
-
-                Button {
                     icon.name: "applications-graphics"
-                    text: "Preset Lab"
+                    text: "Presets & Lab"
                     onClicked: presetLabDialog.openLab()
                 }
             }
@@ -1160,8 +1154,8 @@ ApplicationWindow {
         title: bridge.deviceName + " — Specifications"
         modal: true
         anchors.centerIn: parent
-        width: 460
-        height: Math.min(win.height - 64, Math.max(260, specsListCol.implicitHeight + 136))
+        width: Math.min(win.width - 80, 520)
+        height: Math.min(win.height - 80, Math.max(300, specsList.length * 40 + 132))
         leftPadding: 20; rightPadding: 20; topPadding: 8; bottomPadding: 16
         standardButtons: Dialog.Close
         header: Label { text: specsDialog.title; font.bold: true; font.pixelSize: 15; leftPadding: 20; rightPadding: 20; topPadding: 16; bottomPadding: 6 }
@@ -1172,54 +1166,50 @@ ApplicationWindow {
             open();
         }
 
-        ScrollView {
-            id: specsScroll
+        ListView {
+            id: specsView
             anchors.fill: parent
             clip: true
-            ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+            boundsBehavior: Flickable.StopAtBounds
+            model: specsDialog.specsList
+            ScrollBar.vertical: ScrollBar {}
 
-            ColumnLayout {
-                id: specsListCol
-                width: specsScroll.availableWidth
-                spacing: 0
+            delegate: Item {
+                width: specsView.width
+                height: Math.max(38, specRow.implicitHeight + 16)
 
-                Repeater {
-                    model: specsDialog.specsList
-                    delegate: ColumnLayout {
-                        Layout.fillWidth: true
-                        spacing: 0
+                RowLayout {
+                    id: specRow
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    anchors.rightMargin: 12
+                    spacing: 16
 
-                        RowLayout {
-                            Layout.fillWidth: true
-                            Layout.topMargin: 8
-                            Layout.bottomMargin: 8
-                            spacing: 14
-
-                            Label {
-                                text: modelData.label
-                                color: win.colMuted
-                                font.pixelSize: 13
-                                Layout.preferredWidth: 145
-                                Layout.alignment: Qt.AlignTop
-                                elide: Text.ElideRight
-                            }
-                            Label {
-                                text: modelData.value
-                                Layout.fillWidth: true
-                                wrapMode: Text.WordWrap
-                                font.pixelSize: 13
-                                font.bold: modelData.label === "USB ID"
-                                font.family: modelData.label === "USB ID" ? "monospace" : ""
-                            }
-                        }
-
-                        Rectangle {
-                            Layout.fillWidth: true
-                            height: 1
-                            color: win.colBorderSoft
-                            visible: index < specsDialog.specsList.length - 1
-                        }
+                    Label {
+                        text: modelData.label
+                        color: win.colMuted
+                        font.pixelSize: 13
+                        Layout.preferredWidth: 140
+                        elide: Text.ElideRight
                     }
+                    Label {
+                        text: modelData.value
+                        Layout.fillWidth: true
+                        wrapMode: Text.WordWrap
+                        font.pixelSize: 13
+                        font.bold: modelData.label === "USB ID"
+                        font.family: modelData.label === "USB ID" ? "monospace" : ""
+                    }
+                }
+
+                Rectangle {
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.bottom: parent.bottom
+                    height: 1
+                    color: win.colBorderSoft
+                    visible: index < specsDialog.specsList.length - 1
                 }
             }
         }
@@ -1231,8 +1221,8 @@ ApplicationWindow {
         title: "Settings"
         modal: true
         anchors.centerIn: parent
-        width: 580
-        height: 430
+        width: Math.min(win.width - 64, 740)
+        height: Math.min(win.height - 64, 540)
         leftPadding: 20; rightPadding: 20; topPadding: 8; bottomPadding: 16
         standardButtons: Dialog.Close
         header: Label { text: settingsDialog.title; font.bold: true; font.pixelSize: 15; leftPadding: 20; rightPadding: 20; topPadding: 16; bottomPadding: 6 }
@@ -1416,60 +1406,57 @@ ApplicationWindow {
                         }
                     }
 
-                    ScrollView {
-                        id: diagScroll
+                    Label {
+                        visible: settingsDialog.hidList.length === 0
+                        Layout.fillWidth: true
+                        text: "No vendor HID interfaces found. Check USB connection and udev rules."
+                        wrapMode: Text.WordWrap
+                        color: win.colMuted
+                    }
+
+                    ListView {
+                        id: diagView
                         Layout.fillWidth: true
                         Layout.fillHeight: true
                         clip: true
-                        ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+                        boundsBehavior: Flickable.StopAtBounds
+                        visible: settingsDialog.hidList.length > 0
+                        model: settingsDialog.hidList
+                        ScrollBar.vertical: ScrollBar {}
 
-                        ColumnLayout {
-                            width: diagScroll.availableWidth
-                            spacing: 0
+                        delegate: Item {
+                            width: diagView.width
+                            height: 52
 
-                            Label {
-                                visible: settingsDialog.hidList.length === 0
-                                Layout.fillWidth: true
-                                text: "No vendor HID interfaces found. Check USB connection and udev rules."
-                                wrapMode: Text.WordWrap
-                                color: win.colMuted
+                            RowLayout {
+                                anchors.left: parent.left
+                                anchors.right: parent.right
+                                anchors.verticalCenter: parent.verticalCenter
+                                anchors.rightMargin: 12
+                                spacing: 12
+
+                                Label {
+                                    text: modelData.name
+                                    font.bold: true
+                                    font.pixelSize: 13
+                                    Layout.fillWidth: true
+                                    elide: Text.ElideRight
+                                }
+                                Label {
+                                    text: modelData.vidPid + "  ·  " + modelData.usage
+                                    font.family: "monospace"
+                                    font.pixelSize: 12
+                                    color: win.colMuted
+                                }
                             }
 
-                            Repeater {
-                                model: settingsDialog.hidList
-                                delegate: ColumnLayout {
-                                    Layout.fillWidth: true
-                                    spacing: 0
-
-                                    ColumnLayout {
-                                        Layout.fillWidth: true
-                                        Layout.topMargin: 8
-                                        Layout.bottomMargin: 8
-                                        spacing: 2
-                                        Label {
-                                            text: modelData.name
-                                            font.bold: true
-                                            font.pixelSize: 12
-                                            Layout.fillWidth: true
-                                            elide: Text.ElideRight
-                                        }
-                                        Label {
-                                            text: modelData.vidPid + "  ·  " + modelData.usage
-                                            font.family: "monospace"
-                                            font.pixelSize: 11
-                                            color: win.colMuted
-                                            Layout.fillWidth: true
-                                            elide: Text.ElideRight
-                                        }
-                                    }
-
-                                    Rectangle {
-                                        Layout.fillWidth: true
-                                        height: 1
-                                        color: win.colBorderSoft
-                                        visible: index < settingsDialog.hidList.length - 1
-                                    }
-                                }
+                            Rectangle {
+                                anchors.left: parent.left
+                                anchors.right: parent.right
+                                anchors.bottom: parent.bottom
+                                height: 1
+                                color: win.colBorderSoft
+                                visible: index < settingsDialog.hidList.length - 1
                             }
                         }
                     }
