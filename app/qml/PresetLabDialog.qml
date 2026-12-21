@@ -5,13 +5,14 @@ import QtQuick.Dialogs
 
 Dialog {
     id: lab
-    title: "Preset Lab — Create & Compile Keyboard Preset"
+    title: "Preset Lab"
     modal: true
     anchors.centerIn: parent
     width: Math.min(parent ? parent.width - 48 : 820, 840)
     height: Math.min(parent ? parent.height - 48 : 590, 600)
-    padding: 16
+    leftPadding: 20; rightPadding: 20; topPadding: 8; bottomPadding: 16
     standardButtons: Dialog.Close
+    header: Label { text: lab.title; font.bold: true; font.pixelSize: 15; leftPadding: 20; rightPadding: 20; topPadding: 16; bottomPadding: 6 }
 
     // Theme colours passed from Main.qml
     property color colText: palette.windowText
@@ -52,6 +53,7 @@ Dialog {
     property int nbPlateIndex: 0
     property int nbCaseIndex: 0
     property string nbExtra: "none"
+    property bool nbCustomLighting: false
     property bool nbIncludeMask: false
 
     readonly property var nbLedOptions: [
@@ -106,8 +108,7 @@ Dialog {
     }
 
     readonly property bool requiredLayersReady:
-        pathBase.length > 0 && pathKeys.length > 0 && pathIdmap.length > 0 &&
-        pathGlow.length > 0 && pathNormal.length > 0
+        pathBase.length > 0 && pathIdmap.length > 0
 
     function openLab() {
         hidDevices = bridge.detectedHidDevices();
@@ -181,18 +182,23 @@ Dialog {
     }
 
     function buildFullPrompt() {
-        var maskLine = nbIncludeMask
-            ? "\n6. `mask.png` (Opaque B&W): Pure black (#000000) ONLY in the dark recessed switch gaps between keycaps and around inner case cutouts, pure white (#FFFFFF) everywhere else. No shading, no legends, no grey gradients."
-            : "";
-        var total = nbIncludeMask ? "6" : "5";
+        var idx = 3;
+        var optionalLines = "";
+        if (nbCustomLighting) {
+            optionalLines += "\n" + idx + ". `glow.png` (Transparent PNG / RGBA): ONLY the pure white (#FFFFFF) RGB lighting pass with varying alpha, strictly following the KEYBOARD HARDWARE SPEC above. Imagine every key's LED is set to full-brightness white: bias each key's hotspot toward the specified LED orientation (bottom edge for south-facing, top edge for north-facing), show soft white light peeking out of switch gaps and reflecting off the plate/lower skirts/inner case walls, and match the specified keycap type (opaque tops stay fully transparent; shine-through lights only legends; pudding/clear lights skirts or bodies). Keep outer background and unlit hardware transparent; no colour tint, no keyboard texture, no dark shadows.";
+            idx++;
+            optionalLines += "\n" + idx + ". `normal.png` (Opaque PNG): Clean OpenGL tangent-space normal map (+X right in Red, +Y up in Green, +Z toward camera in Blue). Flat case surfaces, gaps, and flat keycap tops must be neutral flat blue (128, 128, 255); all four sloped keycap bevels, concave dishes, and recessed inner case walls must encode smooth outward-tilting normals. No diffuse colour, lighting, shadows, grain, or legends.";
+            idx++;
+        }
+        if (nbIncludeMask) {
+            optionalLines += "\n" + idx + ". `mask.png` (Opaque B&W): Pure black (#000000) ONLY in the dark recessed switch gaps between keycaps and around inner case cutouts, pure white (#FFFFFF) everywhere else. No shading, no legends, no grey gradients.";
+        }
+        var total = 2 + (nbCustomLighting ? 2 : 0) + (nbIncludeMask ? 1 : 0);
         return buildSpecBlock() + "\n\n"
              + "From the attached top-down keyboard product photo, generate " + total + " separate, pixel-for-pixel aligned PNG images at the exact same resolution, framing, and keycap positions (do not crop, resize, rotate, or shift any key between outputs):\n\n"
              + "1. `base.png` (Transparent PNG / RGBA): Clean cutout of the unlit keyboard chassis, keycaps, and knobs/badges on true transparency. Remove all desk background, drop shadows, and outer glow. Do not alter any keycap, legend, or colour.\n"
-             + "2. `keys.png` (Transparent PNG / RGBA): ONLY the individual keycaps isolated on true transparency with crisp, accurate edges. Remove the case, bezel, plate, knobs, badges, and all gaps between keys.\n"
-             + "3. `idmap.png` (Flat PNG): Unshaded per-key ID map. Make the background, case, knobs/badges, and all gaps pure white (#FFFFFF) or transparent. Fill each keycap's full silhouette with one solid, flat, saturated colour using a distinct hue from all adjacent keys (no gradients, shading, outlines, halos, or legends).\n"
-             + "4. `glow.png` (Transparent PNG / RGBA): ONLY the pure white (#FFFFFF) RGB lighting pass with varying alpha, strictly following the KEYBOARD HARDWARE SPEC above. Imagine every key's LED is set to full-brightness white: bias each key's hotspot toward the specified LED orientation (bottom edge for south-facing, top edge for north-facing), show soft white light peeking out of switch gaps and reflecting off the plate/lower skirts/inner case walls, and match the specified keycap type (opaque tops stay fully transparent; shine-through lights only legends; pudding/clear lights skirts or bodies). Keep outer background and unlit hardware transparent; no colour tint, no keyboard texture, no dark shadows.\n"
-             + "5. `normal.png` (Opaque PNG): Clean OpenGL tangent-space normal map (+X right in Red, +Y up in Green, +Z toward camera in Blue). Flat case surfaces, gaps, and flat keycap tops must be neutral flat blue (128, 128, 255); all four sloped keycap bevels, concave dishes, and recessed inner case walls must encode smooth outward-tilting normals. No diffuse colour, lighting, shadows, grain, or legends."
-             + maskLine;
+             + "2. `idmap.png` (Flat PNG): Unshaded per-key ID map. Make the background, case, knobs/badges, and all gaps pure white (#FFFFFF) or transparent. Fill each keycap's full silhouette with one solid, flat, saturated colour using a distinct hue from all adjacent keys (no gradients, shading, outlines, halos, or legends)."
+             + optionalLines;
     }
 
     function startCompile() {
@@ -206,6 +212,7 @@ Dialog {
             backend: backendKind,
             rows: keyRows,
             width: targetWidth,
+            ledOrientation: (nbLedIndex === 0 ? "south" : nbLedIndex === 1 ? "north" : "center"),
             viaJson: viaJsonPath,
             base: pathBase,
             keys: pathKeys,
@@ -326,35 +333,23 @@ Dialog {
 
             Item { Layout.fillHeight: true }
 
-            // Compact live status badge in rail
-            Rectangle {
-                Layout.fillWidth: true
-                implicitHeight: railCol.implicitHeight + 16
-                radius: 8
-                color: Qt.rgba(lab.colText.r, lab.colText.g, lab.colText.b, 0.05)
-                border.color: lab.colBorderSoft
-                border.width: 1
+            Rectangle { Layout.fillWidth: true; height: 1; color: lab.colBorderSoft }
 
-                ColumnLayout {
-                    id: railCol
-                    anchors.fill: parent
-                    anchors.margins: 8
-                    spacing: 4
-                    Label {
-                        text: lab.computedId ? ("ID: " + lab.computedId) : "ID: not set"
-                        font.family: "monospace"
-                        font.pixelSize: 11
-                        font.bold: lab.computedId.length > 0
-                        color: lab.computedId ? lab.colText : lab.colMuted
-                    }
-                    Label {
-                        readonly property int count:
-                            (lab.pathBase ? 1 : 0) + (lab.pathKeys ? 1 : 0) + (lab.pathIdmap ? 1 : 0) +
-                            (lab.pathGlow ? 1 : 0) + (lab.pathNormal ? 1 : 0)
-                        text: "Layers: " + count + "/5 required"
-                        font.pixelSize: 11
-                        color: count === 5 ? "#34c759" : lab.colMuted
-                    }
+            ColumnLayout {
+                Layout.fillWidth: true
+                Layout.topMargin: 6
+                spacing: 3
+                Label {
+                    text: lab.computedId ? ("ID: " + lab.computedId) : "ID: not set"
+                    font.family: "monospace"
+                    font.pixelSize: 11
+                    color: lab.colMuted
+                }
+                Label {
+                    readonly property int count: (lab.pathBase ? 1 : 0) + (lab.pathIdmap ? 1 : 0)
+                    text: "Layers: " + count + "/2 required"
+                    font.pixelSize: 11
+                    color: count === 2 ? "#34c759" : lab.colMuted
                 }
             }
         }
@@ -413,50 +408,22 @@ Dialog {
                         }
 
                         // 2. Quick-fill from via.json (when VIA backend is chosen)
-                        Rectangle {
+                        RowLayout {
                             Layout.fillWidth: true
                             visible: lab.backendKind === "via"
-                            implicitHeight: viaCardCol.implicitHeight + 20
-                            radius: 8
-                            color: Qt.rgba(lab.colText.r, lab.colText.g, lab.colText.b, 0.04)
-                            border.color: lab.viaJsonPath ? "#34c759" : lab.colBorderSoft
-                            border.width: 1
-
-                            ColumnLayout {
-                                id: viaCardCol
-                                anchors.fill: parent
-                                anchors.margins: 10
-                                spacing: 6
-
-                                RowLayout {
-                                    Layout.fillWidth: true
-                                    spacing: 8
-                                    ColumnLayout {
-                                        Layout.fillWidth: true
-                                        spacing: 2
-                                        Label {
-                                            text: lab.viaJsonPath ? "VIA layout loaded" : "Import via.json to auto-fill"
-                                            font.bold: true
-                                            font.pixelSize: 12
-                                        }
-                                        Label {
-                                            Layout.fillWidth: true
-                                            text: lab.viaJsonPath
-                                                ? lab.viaJsonPath
-                                                : "Automatically fills Name, USB VID/PID, key rows, layout size, and rotary encoder."
-                                            color: lab.colMuted
-                                            font.pixelSize: 11
-                                            elide: Text.ElideMiddle
-                                            wrapMode: lab.viaJsonPath ? Text.NoWrap : Text.WordWrap
-                                        }
-                                    }
-                                    Button {
-                                        highlighted: !lab.viaJsonPath
-                                        icon.name: "document-open"
-                                        text: lab.viaJsonPath ? "Change…" : "Import via.json…"
-                                        onClicked: viaFileDialog.open()
-                                    }
-                                }
+                            spacing: 12
+                            Label { text: "VIA layout"; color: lab.colMuted; Layout.preferredWidth: 100 }
+                            Label {
+                                Layout.fillWidth: true
+                                text: lab.viaJsonPath ? lab.viaJsonPath : "Not loaded"
+                                color: lab.viaJsonPath ? lab.colText : lab.colMuted
+                                elide: Text.ElideMiddle
+                            }
+                            Button {
+                                highlighted: !lab.viaJsonPath
+                                icon.name: "document-open"
+                                text: lab.viaJsonPath ? "Change…" : "Import via.json…"
+                                onClicked: viaFileDialog.open()
                             }
                         }
 
@@ -527,22 +494,11 @@ Dialog {
                                 }
                             }
 
-                            Label { text: "Visual key rows"; color: lab.colMuted }
-                            RowLayout {
-                                Layout.fillWidth: true
-                                spacing: 10
-                                SpinBox {
-                                    from: 1; to: 10
-                                    value: lab.keyRows
-                                    onValueModified: lab.keyRows = value
-                                }
-                                Label {
-                                    Layout.fillWidth: true
-                                    text: "Used to sort keys into rows (e.g. 5 for 60%/65%, 6 for 75%/TKL)"
-                                    color: lab.colMuted
-                                    font.pixelSize: 11
-                                    wrapMode: Text.WordWrap
-                                }
+                            Label { text: "Key rows"; color: lab.colMuted }
+                            SpinBox {
+                                from: 1; to: 10
+                                value: lab.keyRows
+                                onValueModified: lab.keyRows = value
                             }
                         }
 
@@ -552,7 +508,7 @@ Dialog {
                         ToolButton {
                             Layout.fillWidth: true
                             icon.name: lab.specsExpanded ? "arrow-down" : "arrow-right"
-                            text: "Technical Specs (optional — shown in Keyboard Info)"
+                            text: "Technical Specs (optional)"
                             onClicked: lab.specsExpanded = !lab.specsExpanded
                         }
 
@@ -598,15 +554,8 @@ Dialog {
                         spacing: 12
 
                         Label {
-                            text: "Nano Banana Lighting Form & Prompts"
+                            text: "Prompt Builder"
                             font.pixelSize: 15; font.bold: true
-                        }
-                        Label {
-                            Layout.fillWidth: true
-                            wrapMode: Text.WordWrap
-                            color: lab.colMuted
-                            font.pixelSize: 12
-                            text: "Describe your board's LEDs and keycaps below, then copy the single all-in-one prompt into Nano Banana 3 alongside your top-down product photo to generate all layers at once."
                         }
 
                         GridLayout {
@@ -658,7 +607,14 @@ Dialog {
 
                         CheckBox {
                             Layout.fillWidth: true
-                            text: "Include optional mask.png (gap-line sharpener)"
+                            text: "Also generate custom glow.png & normal.png (for shine-through / clear caps)"
+                            checked: lab.nbCustomLighting
+                            onToggled: lab.nbCustomLighting = checked
+                        }
+
+                        CheckBox {
+                            Layout.fillWidth: true
+                            text: "Include optional mask.png"
                             checked: lab.nbIncludeMask
                             onToggled: lab.nbIncludeMask = checked
                         }
@@ -669,7 +625,7 @@ Dialog {
                             Layout.fillWidth: true
                             spacing: 8
                             Label {
-                                text: "Combined Prompt Preview"
+                                text: "Prompt Preview"
                                 font.pixelSize: 13; font.bold: true
                                 Layout.fillWidth: true
                             }
@@ -736,7 +692,7 @@ Dialog {
                         RowLayout {
                             Layout.fillWidth: true
                             Label {
-                                text: "Source Image Layers"
+                                text: "Source Layers"
                                 font.pixelSize: 15; font.bold: true
                                 Layout.fillWidth: true
                             }
@@ -748,84 +704,85 @@ Dialog {
                             }
                         }
 
-                        Label {
+                        ColumnLayout {
                             Layout.fillWidth: true
-                            wrapMode: Text.WordWrap
-                            color: lab.colMuted
-                            font.pixelSize: 12
-                            text: "Pick a folder containing base.png, keys.png, idmap.png, glow.png, and normal.png — or assign individual files below."
-                        }
+                            spacing: 0
 
-                        Repeater {
-                            model: [
-                                { key: "base",   label: "base.png",   desc: "Clean unlit cutout (RGBA)",        req: true,  path: lab.pathBase },
-                                { key: "keys",   label: "keys.png",   desc: "Isolated keycaps only (RGBA)",     req: true,  path: lab.pathKeys },
-                                { key: "idmap",  label: "idmap.png",  desc: "Flat distinct colour per key",     req: true,  path: lab.pathIdmap },
-                                { key: "glow",   label: "glow.png",   desc: "White emissive light pass",        req: true,  path: lab.pathGlow },
-                                { key: "normal", label: "normal.png", desc: "OpenGL tangent-space normals",     req: true,  path: lab.pathNormal },
-                                { key: "mask",   label: "mask.png",   desc: "Optional B&W switch gap mask",     req: false, path: lab.pathMask }
-                            ]
-                            delegate: Rectangle {
-                                Layout.fillWidth: true
-                                implicitHeight: 56
-                                radius: 8
-                                color: Qt.rgba(lab.colText.r, lab.colText.g, lab.colText.b, 0.04)
-                                border.color: modelData.path ? "#34c759" : lab.colBorderSoft
-                                border.width: 1
+                            Repeater {
+                                model: [
+                                    { key: "base",   label: "base.png",   desc: "Unlit cutout (RGBA)",        req: true,  path: lab.pathBase },
+                                    { key: "idmap",  label: "idmap.png",  desc: "Flat colour per key",        req: true,  path: lab.pathIdmap },
+                                    { key: "keys",   label: "keys.png",   desc: "Isolated keycaps (RGBA)",    req: false, path: lab.pathKeys },
+                                    { key: "glow",   label: "glow.png",   desc: "White emissive light pass",  req: false, path: lab.pathGlow },
+                                    { key: "normal", label: "normal.png", desc: "Tangent-space normals",      req: false, path: lab.pathNormal },
+                                    { key: "mask",   label: "mask.png",   desc: "B&W switch gap mask",        req: false, path: lab.pathMask }
+                                ]
+                                delegate: ColumnLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 0
 
-                                RowLayout {
-                                    anchors.fill: parent
-                                    anchors.margins: 8
-                                    spacing: 10
-
-                                    // Thumbnail preview
-                                    Rectangle {
-                                        width: 56; height: 36; radius: 5
-                                        color: Qt.rgba(0, 0, 0, 0.28)
-                                        border.color: lab.colBorderSoft
-                                        clip: true
-                                        Image {
-                                            anchors.fill: parent
-                                            anchors.margins: 2
-                                            fillMode: Image.PreserveAspectFit
-                                            source: modelData.path ? ("file://" + modelData.path) : ""
-                                            asynchronous: true
-                                        }
-                                    }
-
-                                    ColumnLayout {
+                                    RowLayout {
                                         Layout.fillWidth: true
-                                        spacing: 2
-                                        RowLayout {
-                                            spacing: 6
-                                            Label {
-                                                text: modelData.label
-                                                font.bold: true
-                                                font.family: "monospace"
-                                                font.pixelSize: 12
-                                            }
-                                            Label {
-                                                text: modelData.req ? "required" : "optional"
-                                                font.pixelSize: 10
-                                                color: modelData.path ? "#34c759" : lab.colMuted
+                                        Layout.topMargin: 6
+                                        Layout.bottomMargin: 6
+                                        spacing: 10
+
+                                        // Thumbnail preview
+                                        Rectangle {
+                                            width: 56; height: 36; radius: 5
+                                            color: Qt.rgba(0, 0, 0, 0.28)
+                                            border.color: lab.colBorderSoft
+                                            clip: true
+                                            Image {
+                                                anchors.fill: parent
+                                                anchors.margins: 2
+                                                fillMode: Image.PreserveAspectFit
+                                                source: modelData.path ? ("file://" + modelData.path) : ""
+                                                asynchronous: true
                                             }
                                         }
-                                        Label {
+
+                                        ColumnLayout {
                                             Layout.fillWidth: true
-                                            text: modelData.path ? modelData.path : modelData.desc
-                                            color: lab.colMuted
-                                            font.pixelSize: 11
-                                            elide: Text.ElideMiddle
+                                            spacing: 2
+                                            RowLayout {
+                                                spacing: 6
+                                                Label {
+                                                    text: modelData.label
+                                                    font.bold: true
+                                                    font.family: "monospace"
+                                                    font.pixelSize: 12
+                                                }
+                                                Label {
+                                                    text: modelData.req ? "required" : "optional (auto-generated)"
+                                                    font.pixelSize: 11
+                                                    color: modelData.path ? "#34c759" : lab.colMuted
+                                                }
+                                            }
+                                            Label {
+                                                Layout.fillWidth: true
+                                                text: modelData.path ? modelData.path : modelData.desc
+                                                color: lab.colMuted
+                                                font.pixelSize: 11
+                                                elide: Text.ElideMiddle
+                                            }
+                                        }
+
+                                        Button {
+                                            icon.name: "document-open"
+                                            text: "Browse…"
+                                            onClicked: {
+                                                lab.activeLayerTarget = modelData.key;
+                                                layerFileDialog.open();
+                                            }
                                         }
                                     }
 
-                                    Button {
-                                        icon.name: "document-open"
-                                        text: "Browse…"
-                                        onClicked: {
-                                            lab.activeLayerTarget = modelData.key;
-                                            layerFileDialog.open();
-                                        }
+                                    Rectangle {
+                                        Layout.fillWidth: true
+                                        height: 1
+                                        color: lab.colBorderSoft
+                                        visible: index < 5
                                     }
                                 }
                             }
@@ -897,7 +854,7 @@ Dialog {
                                     font.pixelSize: 11
                                     text: lab.buildLog.length > 0
                                         ? lab.buildLog
-                                        : "Ready. Click \"Compile & Install\" to run build_art.py and generate art_base, art_slot, art_glow, art_normal, and keyrects.json."
+                                        : "Ready to compile."
                                 }
                             }
                         }

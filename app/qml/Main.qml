@@ -319,7 +319,7 @@ ApplicationWindow {
                 wrapMode: Text.WordWrap
                 color: win.colMuted
                 font.pixelSize: 13
-                text: "Connect a supported USB or 2.4 GHz keyboard (Galaxy 70 or QMK/VIA). If your board is already plugged in, check that udev permissions are installed."
+                text: "Connect a Galaxy 70 or QMK/VIA keyboard. If it's already plugged in, check udev permissions."
             }
 
             RowLayout {
@@ -1124,7 +1124,9 @@ ApplicationWindow {
         modal: true
         anchors.centerIn: parent
         width: 340
+        leftPadding: 20; rightPadding: 20; topPadding: 8; bottomPadding: 16
         standardButtons: Dialog.Ok | Dialog.Cancel
+        header: Label { text: saveProfileDialog.title; font.bold: true; font.pixelSize: 15; leftPadding: 20; rightPadding: 20; topPadding: 16; bottomPadding: 6 }
 
         ColumnLayout {
             anchors.fill: parent
@@ -1159,8 +1161,9 @@ ApplicationWindow {
         anchors.centerIn: parent
         width: 460
         height: Math.min(win.height - 64, Math.max(260, specsListCol.implicitHeight + 136))
-        padding: 18
+        leftPadding: 20; rightPadding: 20; topPadding: 8; bottomPadding: 16
         standardButtons: Dialog.Close
+        header: Label { text: specsDialog.title; font.bold: true; font.pixelSize: 15; leftPadding: 20; rightPadding: 20; topPadding: 16; bottomPadding: 6 }
 
         property var specsList: []
         function openSpecs() {
@@ -1229,8 +1232,9 @@ ApplicationWindow {
         anchors.centerIn: parent
         width: 580
         height: 430
-        padding: 16
+        leftPadding: 20; rightPadding: 20; topPadding: 8; bottomPadding: 16
         standardButtons: Dialog.Close
+        header: Label { text: settingsDialog.title; font.bold: true; font.pixelSize: 15; leftPadding: 20; rightPadding: 20; topPadding: 16; bottomPadding: 6 }
 
         property int pageIndex: 0
         property var hidList: []
@@ -1310,17 +1314,9 @@ ApplicationWindow {
                     RowLayout {
                         Layout.fillWidth: true
                         spacing: 12
-                        ColumnLayout {
+                        Label {
+                            text: "Battery poll interval"
                             Layout.fillWidth: true
-                            spacing: 2
-                            Label { text: "Battery poll interval" }
-                            Label {
-                                text: "How often to query wireless 2.4 GHz battery level"
-                                color: win.colMuted
-                                font.pixelSize: 11
-                                wrapMode: Text.WordWrap
-                                Layout.fillWidth: true
-                            }
                         }
                         SpinBox {
                             from: 5; to: 120; stepSize: 5
@@ -1348,14 +1344,6 @@ ApplicationWindow {
                         text: "Always use generic vector keyboard"
                         checked: bridge.forceGeneric
                         onToggled: bridge.forceGeneric = checked
-                    }
-                    Label {
-                        Layout.fillWidth: true
-                        Layout.topMargin: -8
-                        text: "Skips photorealistic art packs and renders keycaps directly from layout geometry."
-                        color: win.colMuted
-                        font.pixelSize: 11
-                        wrapMode: Text.WordWrap
                     }
 
                     Rectangle { Layout.fillWidth: true; height: 1; color: win.colBorderSoft }
@@ -1414,21 +1402,11 @@ ApplicationWindow {
 
                     RowLayout {
                         Layout.fillWidth: true
-                        ColumnLayout {
+                        Label {
+                            text: "Diagnostics"
+                            font.pixelSize: 15
+                            font.bold: true
                             Layout.fillWidth: true
-                            spacing: 2
-                            Label {
-                                text: "Diagnostics"
-                                font.pixelSize: 15
-                                font.bold: true
-                            }
-                            Label {
-                                text: "Vendor HID interfaces (0xFF00+) visible to this user"
-                                color: win.colMuted
-                                font.pixelSize: 11
-                                wrapMode: Text.WordWrap
-                                Layout.fillWidth: true
-                            }
                         }
                         Button {
                             icon.name: "view-refresh"
@@ -1446,32 +1424,26 @@ ApplicationWindow {
 
                         ColumnLayout {
                             width: diagScroll.availableWidth
-                            spacing: 6
+                            spacing: 0
 
                             Label {
                                 visible: settingsDialog.hidList.length === 0
                                 Layout.fillWidth: true
-                                text: "No vendor HID interfaces found. Make sure your keyboard is connected and udev rules are installed."
+                                text: "No vendor HID interfaces found. Check USB connection and udev rules."
                                 wrapMode: Text.WordWrap
                                 color: win.colMuted
                             }
 
                             Repeater {
                                 model: settingsDialog.hidList
-                                delegate: Rectangle {
+                                delegate: ColumnLayout {
                                     Layout.fillWidth: true
-                                    implicitHeight: 48
-                                    radius: 6
-                                    color: win.alpha(win.colText, 0.05)
-                                    border.color: win.colBorderSoft
-                                    border.width: 1
+                                    spacing: 0
 
                                     ColumnLayout {
-                                        anchors.fill: parent
-                                        anchors.leftMargin: 10
-                                        anchors.rightMargin: 10
-                                        anchors.topMargin: 6
-                                        anchors.bottomMargin: 6
+                                        Layout.fillWidth: true
+                                        Layout.topMargin: 8
+                                        Layout.bottomMargin: 8
                                         spacing: 2
                                         Label {
                                             text: modelData.name
@@ -1488,6 +1460,13 @@ ApplicationWindow {
                                             Layout.fillWidth: true
                                             elide: Text.ElideRight
                                         }
+                                    }
+
+                                    Rectangle {
+                                        Layout.fillWidth: true
+                                        height: 1
+                                        color: win.colBorderSoft
+                                        visible: index < settingsDialog.hidList.length - 1
                                     }
                                 }
                             }

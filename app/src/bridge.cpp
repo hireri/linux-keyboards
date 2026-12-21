@@ -514,28 +514,30 @@ void Bridge::compilePreset(const QVariantMap &spec) {
 
     emit presetBuildLog(QStringLiteral("Preparing preset %1 in %2").arg(devId, presetDir));
 
-    // Copy required source PNGs
+    // Copy source PNGs (only base.png and idmap.png are required; others are optional/auto-synthesized)
     struct LayerDef { const char *key; const char *file; bool required; };
     const LayerDef layers[] = {
         {"base", "base.png", true},
-        {"keys", "keys.png", true},
         {"idmap", "idmap.png", true},
-        {"glow", "glow.png", true},
-        {"normal", "normal.png", true},
+        {"keys", "keys.png", false},
+        {"glow", "glow.png", false},
+        {"normal", "normal.png", false},
         {"mask", "mask.png", false},
     };
 
     for (const auto &l : layers) {
         const QString srcPath = urlToLocalPath(spec.value(QString::fromLatin1(l.key)).toString());
+        const QString dstPath = srcDir + QLatin1Char('/') + QString::fromLatin1(l.file);
         if (srcPath.isEmpty()) {
             if (l.required) {
                 emit presetBuildFinished(false, devId, presetDir,
                     QStringLiteral("Missing required layer: %1").arg(QString::fromLatin1(l.file)));
                 return;
             }
+            // Remove stale optional layer if omitted on recompile
+            QFile::remove(dstPath);
             continue;
         }
-        const QString dstPath = srcDir + QLatin1Char('/') + QString::fromLatin1(l.file);
         if (!copyOverwrite(srcPath, dstPath)) {
             emit presetBuildFinished(false, devId, presetDir,
                 QStringLiteral("Could not copy %1").arg(srcPath));
@@ -559,6 +561,8 @@ void Bridge::compilePreset(const QVariantMap &spec) {
     manifest[QStringLiteral("rows")] = rows;
     manifest[QStringLiteral("width")] = width;
     manifest[QStringLiteral("height")] = 0;
+    const QString ledOri = spec.value(QStringLiteral("ledOrientation"), QStringLiteral("south")).toString().trimmed();
+    if (!ledOri.isEmpty()) manifest[QStringLiteral("ledOrientation")] = ledOri;
 
     const QVariantMap specsMap = spec.value(QStringLiteral("specs")).toMap();
     QJsonObject specsObj;

@@ -1,4 +1,13 @@
-# Epomaker Galaxy 70 (SONiX) - per-user access to the HID interfaces
-# wired:  iface 2 FF13:0001 (lighting config)
-# dongle: iface 3 FF60:0061 (per-key paint + battery)
+# Linux Keyboards — per-user hidraw access rules
+# Install with:
+#   sudo cp 70-linux-keyboards.rules /etc/udev/rules.d/
+#   sudo udevadm control --reload-rules && sudo udevadm trigger
+
+# Epomaker Galaxy 70 (SONiX wired + 2.4 GHz dongle)
 SUBSYSTEM=="hidraw", ATTRS{idVendor}=="05ac", ATTRS{idProduct}=="024f", MODE="0660", TAG+="uaccess"
+
+# Akko QMK/VIA keyboards
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="fffe", ATTRS{idProduct}=="000c", MODE="0660", TAG+="uaccess"
+
+# Generic QMK/VIA keyboards (same rule used by VIA / Vial on Linux)
+KERNEL=="hidraw*", SUBSYSTEM=="hidraw", MODE="0660", TAG+="uaccess"
