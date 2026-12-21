@@ -197,6 +197,11 @@ ApplicationWindow {
         syncEffectPreview();
     }
 
+    onTabChanged: {
+        if (modeTabs.count > 0 && win.tab >= 0 && win.tab < modeTabs.count && modeTabs.currentIndex !== win.tab) {
+            modeTabs.currentIndex = win.tab;
+        }
+    }
     onActiveModeChanged: {
         win.eyedropperMode = false;
         bridge.previewActive = bridge.hasDevice && (win.activeMode === "effects");
@@ -380,7 +385,7 @@ ApplicationWindow {
                             implicitWidth: 28; implicitHeight: 28
                             ToolTip.visible: hovered
                             ToolTip.text: "Keyboard specs & info"
-                            onClicked: specsDialog.open()
+                            onClicked: specsDialog.openSpecs()
                         }
 
                         ToolButton {
@@ -450,8 +455,18 @@ ApplicationWindow {
                         Layout.fillWidth: true
                         implicitWidth: 0
                         visible: win.availableTabs.length > 1
-                        currentIndex: win.tab
-                        onCurrentIndexChanged: if (win.tab !== currentIndex) win.tab = currentIndex
+                        onCurrentIndexChanged: {
+                            if (currentIndex >= 0 && currentIndex < win.availableTabs.length && win.tab !== currentIndex) {
+                                win.tab = currentIndex;
+                            }
+                        }
+                        onCountChanged: {
+                            if (count > 0) {
+                                var target = Math.max(0, Math.min(win.tab, count - 1));
+                                if (currentIndex !== target) currentIndex = target;
+                                if (win.tab !== target) win.tab = target;
+                            }
+                        }
                         Repeater {
                             model: win.availableTabs
                             delegate: TabButton {
@@ -833,12 +848,14 @@ ApplicationWindow {
                         }
 
                         ScrollView {
+                            id: keymapScroll
                             Layout.fillWidth: true
                             Layout.fillHeight: true
                             clip: true
+                            ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
 
                             Flow {
-                                width: parent.availableWidth
+                                width: keymapScroll.availableWidth
                                 spacing: 6
                                 Repeater {
                                     model: win.allKeycodes
@@ -1125,38 +1142,63 @@ ApplicationWindow {
         title: bridge.deviceName + " — Specifications"
         modal: true
         anchors.centerIn: parent
-        width: 420
+        width: 460
+        height: Math.min(win.height - 64, Math.max(260, specsListCol.implicitHeight + 136))
+        padding: 18
         standardButtons: Dialog.Close
 
         property var specsList: []
-        onOpened: specsList = bridge.deviceSpecs()
+        function openSpecs() {
+            specsList = bridge.deviceSpecs();
+            open();
+        }
 
-        ColumnLayout {
+        ScrollView {
+            id: specsScroll
             anchors.fill: parent
-            spacing: 10
+            clip: true
+            ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
 
-            GridLayout {
-                Layout.fillWidth: true
-                columns: 2
-                columnSpacing: 16
-                rowSpacing: 8
+            ColumnLayout {
+                id: specsListCol
+                width: specsScroll.availableWidth
+                spacing: 0
 
                 Repeater {
                     model: specsDialog.specsList
-                    delegate: RowLayout {
-                        Layout.columnSpan: 2
+                    delegate: ColumnLayout {
                         Layout.fillWidth: true
-                        spacing: 12
-                        Label {
-                            text: modelData.label
-                            color: win.colMuted
-                            Layout.preferredWidth: 130
-                        }
-                        Label {
-                            text: modelData.value
+                        spacing: 0
+
+                        RowLayout {
                             Layout.fillWidth: true
-                            wrapMode: Text.WordWrap
-                            font.bold: modelData.label === "USB ID"
+                            Layout.topMargin: 8
+                            Layout.bottomMargin: 8
+                            spacing: 14
+
+                            Label {
+                                text: modelData.label
+                                color: win.colMuted
+                                font.pixelSize: 13
+                                Layout.preferredWidth: 145
+                                Layout.alignment: Qt.AlignTop
+                                elide: Text.ElideRight
+                            }
+                            Label {
+                                text: modelData.value
+                                Layout.fillWidth: true
+                                wrapMode: Text.WordWrap
+                                font.pixelSize: 13
+                                font.bold: modelData.label === "USB ID"
+                                font.family: modelData.label === "USB ID" ? "monospace" : ""
+                            }
+                        }
+
+                        Rectangle {
+                            Layout.fillWidth: true
+                            height: 1
+                            color: win.colBorderSoft
+                            visible: index < specsDialog.specsList.length - 1
                         }
                     }
                 }
@@ -1170,50 +1212,101 @@ ApplicationWindow {
         title: "Settings"
         modal: true
         anchors.centerIn: parent
-        width: 500
-        height: 400
+        width: 580
+        height: 430
+        padding: 16
         standardButtons: Dialog.Close
 
+        property int pageIndex: 0
         property var hidList: []
         onOpened: hidList = bridge.detectedHidDevices()
 
-        ColumnLayout {
+        RowLayout {
             anchors.fill: parent
-            spacing: 12
+            spacing: 0
 
-            TabBar {
-                id: settingsTabs
-                Layout.fillWidth: true
-                TabButton { text: "General" }
-                TabButton { text: "Display & Presets" }
-                TabButton { text: "Diagnostics" }
+            // Left category rail
+            ColumnLayout {
+                Layout.preferredWidth: 158
+                Layout.minimumWidth: 158
+                Layout.maximumWidth: 158
+                Layout.fillHeight: true
+                Layout.rightMargin: 12
+                spacing: 4
+
+                Repeater {
+                    model: [
+                        { title: "General", icon: "preferences-system" },
+                        { title: "Display & Presets", icon: "preferences-desktop-display" },
+                        { title: "Diagnostics", icon: "utilities-system-monitor" }
+                    ]
+                    delegate: ItemDelegate {
+                        Layout.fillWidth: true
+                        text: modelData.title
+                        icon.name: modelData.icon
+                        highlighted: settingsDialog.pageIndex === index
+                        onClicked: settingsDialog.pageIndex = index
+                    }
+                }
+
+                Item { Layout.fillHeight: true }
             }
 
+            Rectangle {
+                Layout.fillHeight: true
+                width: 1
+                color: win.colBorderSoft
+            }
+
+            // Right content stack
             StackLayout {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                currentIndex: settingsTabs.currentIndex
+                Layout.leftMargin: 18
+                clip: true
+                currentIndex: settingsDialog.pageIndex
 
-                // Tab 0: General
+                // Page 0: General
                 ColumnLayout {
                     spacing: 14
 
+                    Label {
+                        text: "General"
+                        font.pixelSize: 15
+                        font.bold: true
+                    }
+
                     CheckBox {
+                        Layout.fillWidth: true
                         text: "Restore last session on startup"
                         checked: bridge.restoreSession
                         onToggled: bridge.restoreSession = checked
                     }
 
                     CheckBox {
+                        Layout.fillWidth: true
                         text: "Enable live 30 FPS effect previews"
                         checked: bridge.livePreviewEnabled
                         onToggled: bridge.livePreviewEnabled = checked
                     }
 
+                    Rectangle { Layout.fillWidth: true; height: 1; color: win.colBorderSoft }
+
                     RowLayout {
                         Layout.fillWidth: true
-                        spacing: 10
-                        Label { text: "Wireless battery poll interval"; Layout.fillWidth: true }
+                        spacing: 12
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 2
+                            Label { text: "Battery poll interval" }
+                            Label {
+                                text: "How often to query wireless 2.4 GHz battery level"
+                                color: win.colMuted
+                                font.pixelSize: 11
+                                wrapMode: Text.WordWrap
+                                Layout.fillWidth: true
+                            }
+                        }
                         SpinBox {
                             from: 5; to: 120; stepSize: 5
                             value: bridge.batteryPollSeconds
@@ -1225,20 +1318,36 @@ ApplicationWindow {
                     Item { Layout.fillHeight: true }
                 }
 
-                // Tab 1: Display & Presets
+                // Page 1: Display & Presets
                 ColumnLayout {
                     spacing: 14
 
+                    Label {
+                        text: "Display & Presets"
+                        font.pixelSize: 15
+                        font.bold: true
+                    }
+
                     CheckBox {
-                        text: "Always use generic vector keyboard (skip art packs)"
+                        Layout.fillWidth: true
+                        text: "Always use generic vector keyboard"
                         checked: bridge.forceGeneric
                         onToggled: bridge.forceGeneric = checked
                     }
+                    Label {
+                        Layout.fillWidth: true
+                        Layout.topMargin: -8
+                        text: "Skips photorealistic art packs and renders keycaps directly from layout geometry."
+                        color: win.colMuted
+                        font.pixelSize: 11
+                        wrapMode: Text.WordWrap
+                    }
+
+                    Rectangle { Layout.fillWidth: true; height: 1; color: win.colBorderSoft }
 
                     Label {
-                        text: "Presets directory"
-                        color: win.colMuted
-                        font.pixelSize: 12
+                        text: "Custom presets directory"
+                        font.pixelSize: 13
                     }
 
                     RowLayout {
@@ -1276,17 +1385,27 @@ ApplicationWindow {
                     Item { Layout.fillHeight: true }
                 }
 
-                // Tab 2: Diagnostics
+                // Page 2: Diagnostics
                 ColumnLayout {
-                    spacing: 10
+                    spacing: 12
 
                     RowLayout {
                         Layout.fillWidth: true
-                        Label {
-                            text: "Detected vendor HID interfaces (0xFF00+)"
-                            color: win.colMuted
-                            font.pixelSize: 12
+                        ColumnLayout {
                             Layout.fillWidth: true
+                            spacing: 2
+                            Label {
+                                text: "Diagnostics"
+                                font.pixelSize: 15
+                                font.bold: true
+                            }
+                            Label {
+                                text: "Vendor HID interfaces (0xFF00+) visible to this user"
+                                color: win.colMuted
+                                font.pixelSize: 11
+                                wrapMode: Text.WordWrap
+                                Layout.fillWidth: true
+                            }
                         }
                         Button {
                             icon.name: "view-refresh"
@@ -1296,16 +1415,19 @@ ApplicationWindow {
                     }
 
                     ScrollView {
+                        id: diagScroll
                         Layout.fillWidth: true
                         Layout.fillHeight: true
                         clip: true
+                        ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
 
                         ColumnLayout {
-                            width: parent.availableWidth
+                            width: diagScroll.availableWidth
                             spacing: 6
 
                             Label {
                                 visible: settingsDialog.hidList.length === 0
+                                Layout.fillWidth: true
                                 text: "No vendor HID interfaces found. Make sure your keyboard is connected and udev rules are installed."
                                 wrapMode: Text.WordWrap
                                 color: win.colMuted
@@ -1315,27 +1437,33 @@ ApplicationWindow {
                                 model: settingsDialog.hidList
                                 delegate: Rectangle {
                                     Layout.fillWidth: true
-                                    implicitHeight: 42
+                                    implicitHeight: 48
                                     radius: 6
                                     color: win.alpha(win.colText, 0.05)
                                     border.color: win.colBorderSoft
                                     border.width: 1
 
-                                    RowLayout {
+                                    ColumnLayout {
                                         anchors.fill: parent
                                         anchors.leftMargin: 10
                                         anchors.rightMargin: 10
+                                        anchors.topMargin: 6
+                                        anchors.bottomMargin: 6
+                                        spacing: 2
                                         Label {
                                             text: modelData.name
                                             font.bold: true
+                                            font.pixelSize: 12
                                             Layout.fillWidth: true
                                             elide: Text.ElideRight
                                         }
                                         Label {
-                                            text: modelData.vidPid + "  " + modelData.usage
+                                            text: modelData.vidPid + "  ·  " + modelData.usage
                                             font.family: "monospace"
                                             font.pixelSize: 11
                                             color: win.colMuted
+                                            Layout.fillWidth: true
+                                            elide: Text.ElideRight
                                         }
                                     }
                                 }
