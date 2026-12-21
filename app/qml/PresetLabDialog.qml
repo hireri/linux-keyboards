@@ -51,6 +51,7 @@ Dialog {
     property int nbPlateIndex: 0
     property int nbCaseIndex: 0
     property string nbExtra: "none"
+    property bool nbIncludeMask: false
 
     readonly property var nbLedOptions: [
         "south-facing (bottom edge of each key)",
@@ -159,30 +160,19 @@ Dialog {
              + "- Extra hardware:        " + (nbExtra.trim() || "none");
     }
 
-    function promptForLayer(kind) {
-        if (kind === "spec") return buildSpecBlock();
-        if (kind === "base") {
-            return "Remove the background completely from the attached top-down keyboard image and output a clean transparent PNG (RGBA) at the exact same resolution and framing. Keep only the keyboard chassis, keycaps, and any knobs or badges. Remove all desk surfaces, drop shadows, and outer glow. Do not crop, resize, rotate, or alter any keycap, legend, or colour.";
-        }
-        if (kind === "keys") {
-            return "Using the attached base.png at the exact same resolution, framing, and pixel alignment, isolate ONLY the keycaps on a completely transparent background (RGBA PNG). Remove the entire keyboard case, bezel, plate, rotary knobs, badges, and gaps between keys so only the individual keycaps remain with crisp, accurate edges. Do not move, resize, redraw, or re-render any keycap or legend.";
-        }
-        if (kind === "idmap") {
-            return "Using the attached base.png at the exact same resolution and pixel alignment, replace the image with a flat, unshaded per-key ID map. Make the background, keyboard case, knobs/badges, and all gaps between keys pure white (#FFFFFF) or transparent. Fill every individual keycap's full silhouette with one solid, flat, saturated colour — use a distinct hue from its neighbours so adjacent keys never share a colour. No gradients, no shading, no lighting, no anti-aliased halos, no outlines, and no text or legends. Do not move, resize, or merge any keys.";
-        }
-        if (kind === "glow") {
-            return buildSpecBlock() + "\n\n"
-                 + "Using the attached base.png at the exact same resolution and pixel alignment, and following the KEYBOARD HARDWARE SPEC above, generate ONLY the white RGB lighting pass on a transparent background (RGBA PNG). Imagine every key's LED is set to pure white (#FFFFFF) at full brightness:\n"
-                 + "- Bias each key's brightest hotspot toward the specified LED orientation (bottom edge for south-facing, top edge for north-facing).\n"
-                 + "- Show soft white light peeking out of the switch gaps, reflecting off the switch plate, and wrapping onto the lower keycap skirts and inner case walls.\n"
-                 + "- Match the specified keycap type: keep flat keycap tops completely transparent for opaque keycaps; illuminate ONLY the legends for shine-through keycaps; illuminate translucent skirts/bodies for pudding or clear keycaps.\n"
-                 + "- Keep the outer background and any unlit hardware (knobs, badges) completely transparent.\n"
-                 + "- Pure white (#FFFFFF) with varying alpha only — no colour tint, no keyboard texture, no dark shadows. Do not shift or resize any key.";
-        }
-        if (kind === "normal") {
-            return "Using the attached base.png at the exact same resolution and pixel alignment, generate a clean tangent-space normal map (OpenGL convention: +X right in Red, +Y up in Green, +Z toward camera in Blue). Flat case surfaces, switch gaps, and flat keycap top faces must be neutral flat blue (128, 128, 255). Every keycap's four sloped bevel walls, concave dish (if any), and the recessed inner case walls must encode smooth outward-tilting normals. No diffuse colour, no shadows, no lighting, no texture grain, and no legends. Keep pixel-for-pixel alignment with base.png.";
-        }
-        return "Using the attached base.png at the exact same resolution and pixel alignment, output a clean black-and-white gap mask: pure black (#000000) ONLY in the dark recessed switch gaps between keycaps and around the inner case cutouts, and pure white (#FFFFFF) everywhere else (all keycaps and the outer case). No shading, no legends, no grey gradients.";
+    function buildFullPrompt() {
+        var maskLine = nbIncludeMask
+            ? "\n6. `mask.png` (Opaque B&W): Pure black (#000000) ONLY in the dark recessed switch gaps between keycaps and around inner case cutouts, pure white (#FFFFFF) everywhere else. No shading, no legends, no grey gradients."
+            : "";
+        var total = nbIncludeMask ? "6" : "5";
+        return buildSpecBlock() + "\n\n"
+             + "From the attached top-down keyboard product photo, generate " + total + " separate, pixel-for-pixel aligned PNG images at the exact same resolution, framing, and keycap positions (do not crop, resize, rotate, or shift any key between outputs):\n\n"
+             + "1. `base.png` (Transparent PNG / RGBA): Clean cutout of the unlit keyboard chassis, keycaps, and knobs/badges on true transparency. Remove all desk background, drop shadows, and outer glow. Do not alter any keycap, legend, or colour.\n"
+             + "2. `keys.png` (Transparent PNG / RGBA): ONLY the individual keycaps isolated on true transparency with crisp, accurate edges. Remove the case, bezel, plate, knobs, badges, and all gaps between keys.\n"
+             + "3. `idmap.png` (Flat PNG): Unshaded per-key ID map. Make the background, case, knobs/badges, and all gaps pure white (#FFFFFF) or transparent. Fill each keycap's full silhouette with one solid, flat, saturated colour using a distinct hue from all adjacent keys (no gradients, shading, outlines, halos, or legends).\n"
+             + "4. `glow.png` (Transparent PNG / RGBA): ONLY the pure white (#FFFFFF) RGB lighting pass with varying alpha, strictly following the KEYBOARD HARDWARE SPEC above. Imagine every key's LED is set to full-brightness white: bias each key's hotspot toward the specified LED orientation (bottom edge for south-facing, top edge for north-facing), show soft white light peeking out of switch gaps and reflecting off the plate/lower skirts/inner case walls, and match the specified keycap type (opaque tops stay fully transparent; shine-through lights only legends; pudding/clear lights skirts or bodies). Keep outer background and unlit hardware transparent; no colour tint, no keyboard texture, no dark shadows.\n"
+             + "5. `normal.png` (Opaque PNG): Clean OpenGL tangent-space normal map (+X right in Red, +Y up in Green, +Z toward camera in Blue). Flat case surfaces, gaps, and flat keycap tops must be neutral flat blue (128, 128, 255); all four sloped keycap bevels, concave dishes, and recessed inner case walls must encode smooth outward-tilting normals. No diffuse colour, lighting, shadows, grain, or legends."
+             + maskLine;
     }
 
     function startCompile() {
@@ -545,7 +535,7 @@ Dialog {
                             wrapMode: Text.WordWrap
                             color: lab.colMuted
                             font.pixelSize: 12
-                            text: "Describe your board's LEDs and keycaps below, then copy each ready-to-paste prompt into Nano Banana (always attach base.png for steps 2–6)."
+                            text: "Describe your board's LEDs and keycaps below, then copy the single all-in-one prompt into Nano Banana 3 alongside your top-down product photo to generate all layers at once."
                         }
 
                         GridLayout {
@@ -595,37 +585,67 @@ Dialog {
                             }
                         }
 
-                        Rectangle { Layout.fillWidth: true; height: 1; color: lab.colBorderSoft }
-
-                        Label {
-                            text: "One-Click Copy Prompts"
-                            font.pixelSize: 13; font.bold: true
+                        CheckBox {
+                            Layout.fillWidth: true
+                            text: "Include optional mask.png (gap-line sharpener)"
+                            checked: lab.nbIncludeMask
+                            onToggled: lab.nbIncludeMask = checked
                         }
 
-                        GridLayout {
-                            Layout.fillWidth: true
-                            columns: 2
-                            columnSpacing: 8
-                            rowSpacing: 8
+                        Rectangle { Layout.fillWidth: true; height: 1; color: lab.colBorderSoft }
 
-                            Repeater {
-                                model: [
-                                    { key: "spec", title: "0. Copy Hardware Spec block" },
-                                    { key: "base", title: "1. base.png (cutout)" },
-                                    { key: "keys", title: "2. keys.png (isolated caps)" },
-                                    { key: "idmap", title: "3. idmap.png (colour IDs)" },
-                                    { key: "glow", title: "4. glow.png (spec + glow)" },
-                                    { key: "normal", title: "5. normal.png (bevel normals)" },
-                                    { key: "mask", title: "6. mask.png (optional gaps)" }
-                                ]
-                                delegate: Button {
-                                    Layout.fillWidth: true
-                                    icon.name: "edit-copy"
-                                    text: modelData.title
-                                    onClicked: {
-                                        bridge.copyToClipboard(lab.promptForLayer(modelData.key));
-                                        lab.toastRequested("Copied prompt: " + modelData.title, false);
-                                    }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 8
+                            Label {
+                                text: "Combined Prompt Preview"
+                                font.pixelSize: 13; font.bold: true
+                                Layout.fillWidth: true
+                            }
+                            Button {
+                                icon.name: "edit-copy"
+                                text: "Copy"
+                                onClicked: {
+                                    bridge.copyToClipboard(lab.buildFullPrompt());
+                                    lab.toastRequested("All-in-one Nano Banana prompt copied", false);
+                                }
+                            }
+                            Button {
+                                highlighted: true
+                                icon.name: "edit-copy"
+                                text: "Copy & Continue"
+                                onClicked: {
+                                    bridge.copyToClipboard(lab.buildFullPrompt());
+                                    lab.toastRequested("Prompt copied — drop your generated PNGs here", false);
+                                    lab.stepIndex = 2;
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            Layout.fillWidth: true
+                            implicitHeight: 150
+                            radius: 8
+                            color: Qt.rgba(0, 0, 0, 0.22)
+                            border.color: lab.colBorderSoft
+                            clip: true
+
+                            ScrollView {
+                                id: promptPreviewScroll
+                                anchors.fill: parent
+                                anchors.margins: 8
+                                clip: true
+                                ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+
+                                TextEdit {
+                                    width: promptPreviewScroll.availableWidth
+                                    readOnly: true
+                                    selectByMouse: true
+                                    wrapMode: TextEdit.Wrap
+                                    color: lab.colText
+                                    font.family: "monospace"
+                                    font.pixelSize: 11
+                                    text: lab.buildFullPrompt()
                                 }
                             }
                         }
