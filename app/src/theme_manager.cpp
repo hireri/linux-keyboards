@@ -170,6 +170,221 @@ QString detectUserIconTheme() {
     return {};
 }
 
+// Parse a color value from a KDE .colors / kdeglobals INI file.
+// Handles both "#rrggbb" / "#aarrggbb" and comma-separated "r,g,b[,a]" (which QSettings
+// returns as a QStringList).
+QColor parseIniColor(const QVariant &val, const QColor &fallback = QColor()) {
+    if (!val.isValid()) return fallback;
+    if (val.metaType().id() == QMetaType::QStringList) {
+        const QStringList parts = val.toStringList();
+        if (parts.size() >= 3) {
+            bool ok0 = false, ok1 = false, ok2 = false;
+            const int r = parts[0].trimmed().toInt(&ok0);
+            const int g = parts[1].trimmed().toInt(&ok1);
+            const int b = parts[2].trimmed().toInt(&ok2);
+            if (ok0 && ok1 && ok2) {
+                int a = 255;
+                if (parts.size() >= 4) {
+                    bool ok3 = false;
+                    const int parsedA = parts[3].trimmed().toInt(&ok3);
+                    if (ok3) a = parsedA;
+                }
+                return QColor(std::clamp(r, 0, 255), std::clamp(g, 0, 255),
+                              std::clamp(b, 0, 255), std::clamp(a, 0, 255));
+            }
+        }
+        return fallback;
+    }
+    const QString s = val.toString().trimmed();
+    if (s.isEmpty()) return fallback;
+    if (s.contains(QLatin1Char(','))) {
+        return parseIniColor(QVariant(s.split(QLatin1Char(','))), fallback);
+    }
+    QColor c(s);
+    return c.isValid() ? c : fallback;
+}
+
+// Load a QPalette from a qt6ct native .conf color scheme ([ColorScheme] active_colors=...).
+bool loadQt6ctConfPalette(const QString &path, QPalette &out) {
+    QSettings s(path, QSettings::IniFormat);
+    s.beginGroup(QStringLiteral("ColorScheme"));
+    const QStringList active = s.value(QStringLiteral("active_colors")).toStringList();
+    if (active.size() < 16) return false;
+    const QStringList disabled = s.value(QStringLiteral("disabled_colors")).toStringList();
+    const QStringList inactive = s.value(QStringLiteral("inactive_colors")).toStringList();
+
+    static constexpr QPalette::ColorRole kRoles[] = {
+        QPalette::WindowText, QPalette::Button, QPalette::Light, QPalette::Midlight,
+        QPalette::Dark, QPalette::Mid, QPalette::Text, QPalette::BrightText,
+        QPalette::ButtonText, QPalette::Base, QPalette::Window, QPalette::Shadow,
+        QPalette::Highlight, QPalette::HighlightedText, QPalette::Link, QPalette::LinkVisited,
+        QPalette::AlternateBase, QPalette::NoRole, QPalette::ToolTipBase, QPalette::ToolTipText,
+        QPalette::PlaceholderText,
+    };
+
+    QPalette pal;
+    auto applyGroup = [&](QPalette::ColorGroup grp, const QStringList &list) {
+        const int n = std::min(int(list.size()), int(std::size(kRoles)));
+        for (int i = 0; i < n; ++i) {
+            if (kRoles[i] == QPalette::NoRole) continue;
+            QColor c(list[i].trimmed());
+            if (c.isValid()) pal.setColor(grp, kRoles[i], c);
+        }
+    };
+    applyGroup(QPalette::Active, active);
+    applyGroup(QPalette::Inactive, inactive.size() >= 16 ? inactive : active);
+    applyGroup(QPalette::Disabled, disabled.size() >= 16 ? disabled : active);
+    out = pal;
+    return true;
+}
+
+// Load a QPalette from a KDE .colors file (e.g. Matugen.colors) or ~/.config/kdeglobals.
+bool loadKdeColorsPalette(const QString &path, QPalette &out) {
+    if (!QFileInfo::exists(path)) return false;
+    QSettings s(path, QSettings::IniFormat);
+
+    const QColor winBg = parseIniColor(s.value(QStringLiteral("Colors:Window/BackgroundNormal")));
+    const QColor winFg = parseIniColor(s.value(QStringLiteral("Colors:Window/ForegroundNormal")));
+    if (!winBg.isValid() || !winFg.isValid()) return false;
+
+    const bool dark = luminance(winBg) < 0.45;
+    const QColor viewBg = parseIniColor(s.value(QStringLiteral("Colors:View/BackgroundNormal")),
+                                        dark ? winBg.darker(115) : QColor(Qt::white));
+    const QColor viewAlt = parseIniColor(s.value(QStringLiteral("Colors:View/BackgroundAlternate")),
+                                         mixColors(viewBg, winBg, 0.5));
+    const QColor viewFg = parseIniColor(s.value(QStringLiteral("Colors:View/ForegroundNormal")), winFg);
+    const QColor btnBg = parseIniColor(s.value(QStringLiteral("Colors:Button/BackgroundNormal")),
+                                       mixColors(winBg, viewBg, 0.35));
+    const QColor btnFg = parseIniColor(s.value(QStringLiteral("Colors:Button/ForegroundNormal")), winFg);
+    const QColor selBg = parseIniColor(s.value(QStringLiteral("Colors:Selection/BackgroundNormal")),
+                                       QColor(QStringLiteral("#3daee9")));
+    const QColor selFg = parseIniColor(
+        s.value(QStringLiteral("Colors:Selection/ForegroundNormal")),
+        luminance(selBg) > 0.55 ? QColor(QStringLiteral("#111114")) : QColor(Qt::white));
+    const QColor tipBg = parseIniColor(s.value(QStringLiteral("Colors:Tooltip/BackgroundNormal")), winBg);
+    const QColor tipFg = parseIniColor(s.value(QStringLiteral("Colors:Tooltip/ForegroundNormal")), winFg);
+    const QColor link = parseIniColor(s.value(QStringLiteral("Colors:Window/ForegroundLink")),
+                                      parseIniColor(s.value(QStringLiteral("Colors:View/ForegroundLink")), selBg));
+    const QColor linkVisited = parseIniColor(s.value(QStringLiteral("Colors:Window/ForegroundVisited")),
+                                             link.darker(115));
+    const QColor inactiveFg = parseIniColor(s.value(QStringLiteral("Colors:Window/ForegroundInactive")),
+                                            withAlpha(winFg, 0.55));
+    const QColor disabledFg = withAlpha(inactiveFg, 0.55);
+
+    QPalette pal;
+    pal.setColor(QPalette::Window, winBg);
+    pal.setColor(QPalette::WindowText, winFg);
+    pal.setColor(QPalette::Base, viewBg);
+    pal.setColor(QPalette::AlternateBase, viewAlt);
+    pal.setColor(QPalette::Button, btnBg);
+    pal.setColor(QPalette::ButtonText, btnFg);
+    pal.setColor(QPalette::Text, viewFg);
+    pal.setColor(QPalette::BrightText, dark ? QColor(Qt::white) : QColor(Qt::black));
+    pal.setColor(QPalette::Highlight, selBg);
+    pal.setColor(QPalette::HighlightedText, selFg);
+    pal.setColor(QPalette::ToolTipBase, tipBg);
+    pal.setColor(QPalette::ToolTipText, tipFg);
+    pal.setColor(QPalette::Link, link);
+    pal.setColor(QPalette::LinkVisited, linkVisited);
+    pal.setColor(QPalette::Dark, winBg.darker(150));
+    pal.setColor(QPalette::Mid, winBg.darker(120));
+    pal.setColor(QPalette::Midlight, mixColors(btnBg, winBg.lighter(130), 0.5));
+    pal.setColor(QPalette::Light, winBg.lighter(135));
+    pal.setColor(QPalette::Shadow, winBg.darker(180));
+    pal.setColor(QPalette::PlaceholderText, withAlpha(viewFg, 0.45));
+
+    pal.setColor(QPalette::Disabled, QPalette::WindowText, disabledFg);
+    pal.setColor(QPalette::Disabled, QPalette::Text, disabledFg);
+    pal.setColor(QPalette::Disabled, QPalette::ButtonText, disabledFg);
+    pal.setColor(QPalette::Disabled, QPalette::Highlight, winBg.darker(120));
+    pal.setColor(QPalette::Disabled, QPalette::HighlightedText, disabledFg);
+
+    out = pal;
+    return true;
+}
+
+// Inside an AppImage where host qt6ct/KDE platformtheme plugins cannot be loaded,
+// read the user's plain-text qt6ct.conf / kdeglobals to recover their desktop color
+// palette and font so System (Native) matches their desktop instead of stock light Fusion.
+bool loadDesktopFallbackAppearance(QPalette &outPal, QFont &outFont, bool &gotFont) {
+    bool gotPal = false;
+    gotFont = false;
+
+    const QString qt6ctConf = QDir::homePath() + QStringLiteral("/.config/qt6ct/qt6ct.conf");
+    if (QFileInfo::exists(qt6ctConf)) {
+        QSettings s(qt6ctConf, QSettings::IniFormat);
+        const bool customPal = s.value(QStringLiteral("Appearance/custom_palette"), false).toBool();
+        const QString schemePath = s.value(QStringLiteral("Appearance/color_scheme_path")).toString().trimmed();
+        if (customPal && !schemePath.isEmpty() && QFileInfo::exists(schemePath)) {
+            gotPal = loadKdeColorsPalette(schemePath, outPal)
+                  || loadQt6ctConfPalette(schemePath, outPal);
+        }
+
+        // qt6ct stores serialized QFont strings (with commas, so QSettings may split into QStringList)
+        const QVariant fontVar = s.value(QStringLiteral("Fonts/general"));
+        const QString fontStr = (fontVar.metaType().id() == QMetaType::QStringList)
+            ? fontVar.toStringList().join(QLatin1Char(','))
+            : fontVar.toString();
+        if (!fontStr.trimmed().isEmpty()) {
+            QFont f;
+            if (f.fromString(fontStr.trimmed()) && !f.family().isEmpty()) {
+                outFont = f;
+                gotFont = true;
+            }
+        }
+    }
+
+    const QString kdeGlobals = QDir::homePath() + QStringLiteral("/.config/kdeglobals");
+    if (QFileInfo::exists(kdeGlobals)) {
+        if (!gotPal) {
+            gotPal = loadKdeColorsPalette(kdeGlobals, outPal);
+        }
+        if (!gotFont) {
+            QSettings s(kdeGlobals, QSettings::IniFormat);
+            const QVariant fontVar = s.value(QStringLiteral("General/font"));
+            const QString fontStr = (fontVar.metaType().id() == QMetaType::QStringList)
+                ? fontVar.toStringList().join(QLatin1Char(','))
+                : fontVar.toString();
+            if (!fontStr.trimmed().isEmpty()) {
+                QFont f;
+                if (f.fromString(fontStr.trimmed()) && !f.family().isEmpty()) {
+                    outFont = f;
+                    gotFont = true;
+                }
+            }
+        }
+    }
+
+    return gotPal;
+}
+
+// Ensure QIcon searches standard FreeDesktop icon directories on Linux even when no
+// full Unix platformtheme plugin (qt6ct/kde/gtk3) populated IconThemeSearchPaths.
+void ensureIconThemeSearchPaths() {
+    QStringList paths = QIcon::themeSearchPaths();
+    auto addIfMissing = [&](const QString &p) {
+        if (!p.isEmpty() && !paths.contains(p)) {
+            paths.append(p);
+        }
+    };
+
+    addIfMissing(QDir::homePath() + QStringLiteral("/.local/share/icons"));
+    addIfMissing(QDir::homePath() + QStringLiteral("/.icons"));
+
+    const QString xdgData = qEnvironmentVariable("XDG_DATA_DIRS");
+    if (!xdgData.isEmpty()) {
+        for (const QString &dir : xdgData.split(QDir::listSeparator(), Qt::SkipEmptyParts)) {
+            const QString iconDir = QDir::cleanPath(dir + QStringLiteral("/icons"));
+            if (QFileInfo::exists(iconDir)) addIfMissing(iconDir);
+        }
+    }
+
+    addIfMissing(QStringLiteral("/usr/local/share/icons"));
+    addIfMissing(QStringLiteral("/usr/share/icons"));
+    addIfMissing(QStringLiteral(":/icons"));
+    QIcon::setThemeSearchPaths(paths);
+}
+
 }  // namespace
 
 void ThemeManager::prepareStartupStyle(const QString &overrideThemeId) {
@@ -249,12 +464,31 @@ void ThemeManager::prepareStartupStyle(const QString &overrideThemeId) {
 }
 
 ThemeManager::ThemeManager(const QString &overrideThemeId, QObject *parent) : QObject(parent) {
+    ensureIconThemeSearchPaths();
+
     if (auto *app = qobject_cast<QApplication *>(QCoreApplication::instance())) {
         if (app->style()) systemStyleName_ = app->style()->objectName();
         systemPalette_ = app->palette();
         systemColorSchemePath_ = app->property("KDE_COLOR_SCHEME_PATH");
-        systemFontFamily_ = app->font().family();
+        systemFont_ = app->font();
+        systemFontFamily_ = systemFont_.family();
     }
+
+    if (qEnvironmentVariableIsSet("APPIMAGE")) {
+        QPalette desktopPal;
+        QFont desktopFont;
+        bool gotFont = false;
+        if (loadDesktopFallbackAppearance(desktopPal, desktopFont, gotFont)) {
+            systemPalette_ = desktopPal;
+            systemHasCustomPalette_ = true;
+        }
+        if (gotFont) {
+            systemFont_ = desktopFont;
+            systemFontFamily_ = desktopFont.family();
+            systemHasCustomFont_ = true;
+        }
+    }
+
     systemIconTheme_ = QIcon::themeName();
     if (systemIconTheme_.isEmpty()) {
         systemIconTheme_ = detectUserIconTheme();
@@ -514,10 +748,11 @@ void ThemeManager::scanIconThemes() {
             const QString idx = d.filePath(name + QStringLiteral("/index.theme"));
             if (!QFileInfo::exists(idx)) continue;
             // Skip cursor-only themes (no Directories= key in index.theme)
+            // Note: breeze/breeze-dark index.theme has many translated Comment[] lines before Directories=
             QFile f(idx);
             if (f.open(QIODevice::ReadOnly)) {
-                const QByteArray head = f.read(2048);
-                if (head.contains("Directories=")) {
+                const QByteArray data = f.read(65536);
+                if (data.contains("Directories=")) {
                     found.insert(name);
                 }
             }
@@ -529,6 +764,22 @@ void ThemeManager::scanIconThemes() {
 }
 
 void ThemeManager::applyEffectiveIconTheme() {
+    ensureIconThemeSearchPaths();
+
+    // Always configure a sensible fallback theme so KDE/FreeDesktop icon names
+    // (configure, color-picker, dialog-ok-apply, etc.) resolve cleanly.
+    const QStringList fallbacks = isDark_
+        ? QStringList{QStringLiteral("breeze-dark"), QStringLiteral("breeze"),
+                      QStringLiteral("Papirus-Dark"), QStringLiteral("Adwaita")}
+        : QStringList{QStringLiteral("breeze"), QStringLiteral("breeze-dark"),
+                      QStringLiteral("Papirus"), QStringLiteral("Adwaita")};
+    for (const QString &fb : fallbacks) {
+        if (iconThemes_.contains(fb)) {
+            QIcon::setFallbackThemeName(fb);
+            break;
+        }
+    }
+
     // Auto mode: match light/dark variant of the system icon theme if installed
     QString base = systemIconTheme_;
     if (base.endsWith(QStringLiteral("-Dark"), Qt::CaseInsensitive)) base.chop(5);
@@ -626,6 +877,7 @@ void ThemeManager::applyThemeInternal(const ThemeDef &def, bool persist, bool is
 
     auto *app = qobject_cast<QApplication *>(QCoreApplication::instance());
 
+#if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
     if (app && app->styleHints()) {
         if (desiredScheme == QLatin1String("dark")) {
             app->styleHints()->setColorScheme(Qt::ColorScheme::Dark);
@@ -635,9 +887,18 @@ void ThemeManager::applyThemeInternal(const ThemeDef &def, bool persist, bool is
             app->styleHints()->unsetColorScheme();
         }
     }
+#endif
 
     if (def.isSystem) {
         if (app) {
+#if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
+            if (systemHasCustomPalette_ && app->styleHints()) {
+                app->styleHints()->setColorScheme(
+                    luminance(systemPalette_.color(QPalette::Window)) < 0.45
+                        ? Qt::ColorScheme::Dark
+                        : Qt::ColorScheme::Light);
+            }
+#endif
             app->setProperty("KDE_COLOR_SCHEME_PATH", systemColorSchemePath_);
             if (!systemStyleName_.isEmpty()) {
                 if (QStyle *st = QStyleFactory::create(systemStyleName_)) {
@@ -645,9 +906,13 @@ void ThemeManager::applyThemeInternal(const ThemeDef &def, bool persist, bool is
                 }
             }
             app->setPalette(systemPalette_);
-            QFont f = app->font();
-            if (!systemFontFamily_.isEmpty()) f.setFamily(systemFontFamily_);
-            app->setFont(f);
+            if (systemHasCustomFont_) {
+                app->setFont(systemFont_);
+            } else {
+                QFont f = app->font();
+                if (!systemFontFamily_.isEmpty()) f.setFamily(systemFontFamily_);
+                app->setFont(f);
+            }
         }
         activePalette_ = app ? app->palette() : systemPalette_;
         computeTokensFromPalette(activePalette_, nullptr);

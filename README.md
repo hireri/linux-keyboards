@@ -6,14 +6,39 @@ A native Qt desktop app for controlling keyboard lighting, effects, keymaps, and
 
 I made this for me and my friends. Support is limited to QMK/VIA, ByteTech/AULA Hall-Effect, and Epomaker Galaxy 70 — see [the presets repo](https://github.com/hireri/linux-keyboard-presets) for supported boards.
 
+## Installing
 
-## Running it
+Native packages link against your system Qt 6 so your desktop Qt theme (Darkly, Breeze, `qt6ct`, `org.kde.desktop`), icons, taskbar entry, and USB udev rules all work out of the box.
 
-Grab an AppImage or tarball from [GitHub Releases](https://github.com/hireri/linux-keyboards/releases), or build from source.
+Grab the package for your distro from [GitHub Releases](https://github.com/hireri/linux-keyboards/releases):
+
+- **Arch / CachyOS / EndeavourOS:**
+  ```bash
+  sudo pacman -U linux-keyboards-*.pkg.tar.zst
+  ```
+  Or build locally from this repo with the included [PKGBUILD](packaging/arch/PKGBUILD):
+  ```bash
+  cd packaging/arch && makepkg -si
+  ```
+- **Debian / Ubuntu / Mint / Pop!_OS:**
+  ```bash
+  sudo apt install ./linux-keyboards_*.deb
+  ```
+- **Fedora / openSUSE:**
+  ```bash
+  sudo dnf install ./linux-keyboards-*.rpm
+  ```
+- **Any Linux distro with Qt 6 (one-line user install into `~/.local`):**
+  ```bash
+  curl -fsSL https://raw.githubusercontent.com/hireri/linux-keyboards/main/install.sh | bash
+  ```
+- **Portable fallback (no system Qt 6 required):** download the `.AppImage` from [GitHub Releases](https://github.com/hireri/linux-keyboards/releases) (uses Qt Fusion with your desktop color scheme/font rather than host QStyle plugins).
+
+## Building from source
 
 Dependencies on Arch:
 ```bash
-sudo pacman -S cmake qt6-base qt6-declarative qt6-shadertools qt6-svg hidapi qqc2-desktop-style
+sudo pacman -S cmake ninja qt6-base qt6-declarative qt6-shadertools qt6-svg hidapi qqc2-desktop-style
 ```
 
 Build and run:
@@ -21,10 +46,9 @@ Build and run:
 ./run.sh
 ```
 
-For USB access without root:
+Or install your local build into `~/.local` (binary, `.desktop`, icons, and udev rule):
 ```bash
-sudo cp app/resources/packaging/70-linux-keyboards.rules /etc/udev/rules.d/
-sudo udevadm control --reload-rules && sudo udevadm trigger
+./install.sh --local
 ```
 
 ## Presets

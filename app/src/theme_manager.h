@@ -3,6 +3,7 @@
 #pragma once
 
 #include <QColor>
+#include <QFont>
 #include <QObject>
 #include <QPalette>
 #include <QString>
@@ -162,6 +163,9 @@ private:
     QPalette activePalette_;
     QVariant systemColorSchemePath_;
     QString systemFontFamily_;
+    QFont systemFont_;
+    bool systemHasCustomFont_ = false;
+    bool systemHasCustomPalette_ = false;
     QString systemIconTheme_;
 
     std::vector<ThemeDef> themes_;

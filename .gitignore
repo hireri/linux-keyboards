@@ -6,6 +6,11 @@ dist/
 AppDir/
 *.AppImage
 *.tar.gz
+*.deb
+*.rpm
+*.pkg.tar.*
+packaging/arch/pkg/
+packaging/arch/src/
 *.png.tmp
 ui-shot-*.png
 !app/screenshots/ui-shot-painted.png

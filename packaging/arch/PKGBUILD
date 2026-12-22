@@ -1,0 +1,64 @@
+# Maintainer: hireri <187438434+hireri@users.noreply.github.com>
+pkgname=linux-keyboards
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Native Qt desktop studio for Linux keyboard lighting, keymaps, and hall-effect settings"
+arch=('x86_64')
+url="https://github.com/hireri/linux-keyboards"
+license=('MIT')
+depends=(
+    'qt6-base'
+    'qt6-declarative'
+    'qt6-svg'
+    'hidapi'
+    'hicolor-icon-theme'
+)
+makedepends=(
+    'cmake'
+    'qt6-shadertools'
+)
+optdepends=(
+    'qqc2-desktop-style: native KDE/Darkly/Breeze widget styling'
+    'qt6ct: Qt6 theme configuration on Hyprland/Sway and non-KDE desktops'
+    'qt6-wayland: native Wayland support'
+)
+install=linux-keyboards.install
+
+# When built inside a git checkout (cd packaging/arch && makepkg -si), build directly
+# from the parent repository tree; otherwise fall back to fetching the tagged tarball.
+_repo_root="$(cd "${startdir}/../.." 2>/dev/null && pwd || true)"
+if [[ -f "${_repo_root}/app/CMakeLists.txt" ]]; then
+    source=()
+    sha256sums=()
+else
+    source=("${pkgname}-${pkgver}.tar.gz::${url}/archive/refs/tags/v${pkgver}.tar.gz")
+    sha256sums=('SKIP')
+fi
+
+_src_dir() {
+    if [[ -f "${_repo_root}/app/CMakeLists.txt" ]]; then
+        printf '%s\n' "${_repo_root}"
+    else
+        printf '%s\n' "${srcdir}/${pkgname}-${pkgver}"
+    fi
+}
+
+build() {
+    local src
+    src="$(_src_dir)"
+    local gen=()
+    if command -v ninja >/dev/null 2>&1; then
+        gen=(-G Ninja)
+    fi
+    cmake -S "${src}/app" -B "${srcdir}/build" "${gen[@]}" \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_INSTALL_PREFIX=/usr
+    cmake --build "${srcdir}/build" -j"$(nproc)"
+}
+
+package() {
+    local src
+    src="$(_src_dir)"
+    DESTDIR="${pkgdir}" cmake --install "${srcdir}/build"
+    install -Dm644 "${src}/LICENSE" "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+}

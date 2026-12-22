@@ -16,24 +16,28 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  release-linux:
+  meta:
     runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      pkgver: ${{ steps.meta.outputs.pkgver }}
+      name: ${{ steps.meta.outputs.name }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+      make_latest: ${{ steps.meta.outputs.make_latest }}
+      generate_notes: ${{ steps.meta.outputs.generate_notes }}
+      update_info: ${{ steps.meta.outputs.update_info }}
+      body: ${{ steps.meta.outputs.body }}
     steps:
-      - name: Checkout repository (SHA-256 safe)
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          git clone --depth=1 "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" .
-          git fetch --depth=1 origin "${GITHUB_SHA}"
-          git checkout "${GITHUB_SHA}"
-
       - name: Determine release metadata
         id: meta
         run: |
-          SHORT_SHA="$(git rev-parse --short=10 HEAD)"
+          SHORT_SHA="${GITHUB_SHA:0:10}"
           BUILD_DATE="$(date -u +%Y-%m-%d)"
+          BUILD_STAMP="$(date -u +%Y%m%d)"
           if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
             TAG="${GITHUB_REF_NAME}"
+            PKGVER="${TAG#v}"
+            PKGVER="${PKGVER//-/.}"
             NAME="${TAG}"
             if [[ "${TAG}" == *-* ]]; then
               PRERELEASE="true"
@@ -47,6 +51,7 @@ jobs:
             BODY=""
           else
             TAG="nightly"
+            PKGVER="0.1.0.${BUILD_STAMP}"
             NAME="Nightly Build"
             PRERELEASE="true"
             MAKE_LATEST="false"
@@ -57,6 +62,7 @@ jobs:
 
           {
             echo "tag=${TAG}"
+            echo "pkgver=${PKGVER}"
             echo "name=${NAME}"
             echo "prerelease=${PRERELEASE}"
             echo "make_latest=${MAKE_LATEST}"
@@ -64,6 +70,153 @@ jobs:
             echo "update_info=${UPDATE_INFO}"
             echo "body=${BODY}"
           } >> "$GITHUB_OUTPUT"
+
+  build-deb:
+    needs: meta
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository (SHA-256 safe)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git clone --depth=1 "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" .
+          git fetch --depth=1 origin "${GITHUB_SHA}"
+          git checkout "${GITHUB_SHA}"
+
+      - name: Install system Qt 6 and packaging dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build pkg-config dpkg-dev \
+            qt6-base-dev qt6-declarative-dev qt6-svg-dev qt6-shadertools-dev \
+            libgl1-mesa-dev libxkbcommon-dev libhidapi-dev
+
+      - name: Configure, build, and package .deb + standalone binary + tarball
+        run: |
+          TAG="${{ needs.meta.outputs.tag }}"
+          PKGVER="${{ needs.meta.outputs.pkgver }}"
+
+          cmake -S app -B app/build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX=/usr
+          cmake --build app/build -j"$(nproc)"
+
+          mkdir -p dist/out
+          (cd app/build && cpack -G DEB -D CPACK_PACKAGE_VERSION="${PKGVER}")
+          cp app/build/*.deb dist/out/
+          dpkg-deb --info dist/out/*.deb
+          dpkg-deb --contents dist/out/*.deb
+
+          # Standalone native binary (linked against system Qt 6.4+ for forward compat)
+          cp app/build/linux-keyboards "dist/out/linux-keyboards-${TAG}-linux-x86_64"
+          strip --strip-unneeded "dist/out/linux-keyboards-${TAG}-linux-x86_64" || true
+
+          # Tarball with binary, desktop entry, icons, and udev rule
+          PKG="linux-keyboards-${TAG}-linux-x86_64"
+          cmake --install app/build --prefix "dist/${PKG}"
+          cp LICENSE "dist/${PKG}/"
+          [ -f README.md ] && cp README.md "dist/${PKG}/" || true
+          tar -C dist -czf "dist/out/${PKG}.tar.gz" "${PKG}"
+          if [[ "${TAG}" != "nightly" ]]; then
+            cp "dist/out/${PKG}.tar.gz" "dist/out/linux-keyboards-linux-x86_64.tar.gz"
+          fi
+          cp app/resources/packaging/70-linux-keyboards.rules dist/out/
+          ls -lh dist/out/
+
+      - name: Upload deb & binary artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-deb
+          path: dist/out/*
+
+  build-rpm:
+    needs: meta
+    runs-on: ubuntu-24.04
+    container:
+      image: fedora:latest
+    steps:
+      - name: Install build and RPM dependencies
+        run: |
+          dnf install -y --setopt=install_weak_deps=False \
+            git cmake ninja-build gcc-c++ pkgconf-pkg-config rpm-build \
+            qt6-qtbase-devel qt6-qtdeclarative-devel qt6-qtsvg-devel \
+            qt6-qtshadertools-devel hidapi-devel
+
+      - name: Checkout repository (SHA-256 safe)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git clone --depth=1 "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" .
+          git fetch --depth=1 origin "${GITHUB_SHA}"
+          git checkout "${GITHUB_SHA}"
+
+      - name: Build and package .rpm
+        run: |
+          PKGVER="${{ needs.meta.outputs.pkgver }}"
+          cmake -S app -B app/build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX=/usr
+          cmake --build app/build -j"$(nproc)"
+          mkdir -p dist/out
+          (cd app/build && cpack -G RPM -D CPACK_PACKAGE_VERSION="${PKGVER}")
+          cp app/build/*.rpm dist/out/
+          rpm -qip dist/out/*.rpm
+          rpm -qlp dist/out/*.rpm
+
+      - name: Upload rpm artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-rpm
+          path: dist/out/*.rpm
+
+  build-arch:
+    needs: meta
+    runs-on: ubuntu-24.04
+    container:
+      image: archlinux:latest
+    steps:
+      - name: Install build dependencies
+        run: |
+          pacman -Syu --noconfirm --needed \
+            base-devel git cmake ninja \
+            qt6-base qt6-declarative qt6-svg qt6-shadertools hidapi hicolor-icon-theme
+
+      - name: Checkout repository (SHA-256 safe)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git clone --depth=1 "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" .
+          git fetch --depth=1 origin "${GITHUB_SHA}"
+          git checkout "${GITHUB_SHA}"
+
+      - name: Build Arch .pkg.tar.zst
+        run: |
+          PKGVER="${{ needs.meta.outputs.pkgver }}"
+          useradd -m builder
+          sed -i "s/^pkgver=.*/pkgver=${PKGVER}/" packaging/arch/PKGBUILD
+          chown -R builder:builder .
+          su - builder -c "cd '${PWD}/packaging/arch' && makepkg --noconfirm"
+          mkdir -p dist/out
+          cp packaging/arch/*.pkg.tar.zst dist/out/
+          ls -lh dist/out/
+
+      - name: Upload Arch artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-arch
+          path: dist/out/*.pkg.tar.zst
+
+  build-appimage:
+    needs: meta
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository (SHA-256 safe)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git clone --depth=1 "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" .
+          git fetch --depth=1 origin "${GITHUB_SHA}"
+          git checkout "${GITHUB_SHA}"
 
       - name: Install build, hidapi, and AppImage dependencies
         run: |
@@ -84,26 +237,16 @@ jobs:
           cmake -S app -B app/build -G Ninja -DCMAKE_BUILD_TYPE=Release
           cmake --build app/build -j"$(nproc)"
 
-      - name: Build tarball
-        run: |
-          TAG="${{ steps.meta.outputs.tag }}"
-          PKG="linux-keyboards-${TAG}-linux-x86_64"
-          cmake --install app/build --prefix "dist/${PKG}"
-          cp LICENSE "dist/${PKG}/"
-          [ -f README.md ] && cp README.md "dist/${PKG}/" || true
-          mkdir -p dist/out
-          tar -C dist -czf "dist/out/${PKG}.tar.gz" "${PKG}"
-          cp app/resources/packaging/70-linux-keyboards.rules dist/out/
-
       - name: Build AppImage
         env:
           APPIMAGE_EXTRACT_AND_RUN: "1"
           NO_STRIP: "1"
           QML_SOURCES_PATHS: "${{ github.workspace }}/app/qml"
-          LDAI_OUTPUT: "dist/out/linux-keyboards-${{ steps.meta.outputs.tag }}-x86_64.AppImage"
-          LDAI_UPDATE_INFORMATION: "${{ steps.meta.outputs.update_info }}"
-          UPDATE_INFORMATION: "${{ steps.meta.outputs.update_info }}"
+          LDAI_OUTPUT: "dist/out/linux-keyboards-${{ needs.meta.outputs.tag }}-x86_64.AppImage"
+          LDAI_UPDATE_INFORMATION: "${{ needs.meta.outputs.update_info }}"
+          UPDATE_INFORMATION: "${{ needs.meta.outputs.update_info }}"
         run: |
+          mkdir -p dist/out
           cmake --install app/build --prefix AppDir/usr
 
           TOOLS="${RUNNER_TEMP}/linuxdeploy"
@@ -118,23 +261,20 @@ jobs:
           export QMAKE="$(command -v qmake6 || command -v qmake)"
           export EXTRA_QT_PLUGINS="tls;iconengines;platformthemes;wayland-decoration-client;wayland-graphics-integration-client;wayland-shell-integration"
 
-          # Pre-populate Wayland and offscreen platform plugins so linuxdeploy bundles their deps
           QT_PLUGINS_DIR="$("${QMAKE}" -query QT_INSTALL_PLUGINS)"
           mkdir -p AppDir/usr/plugins/platforms
           for p in libqwayland.so libqwayland-generic.so libqwayland-egl.so libqoffscreen.so; do
             [ -f "${QT_PLUGINS_DIR}/platforms/${p}" ] && cp "${QT_PLUGINS_DIR}/platforms/${p}" AppDir/usr/plugins/platforms/ || true
           done
 
-          # Stage 1: deploy Qt libraries, QML modules, and plugins into AppDir
           linuxdeploy-x86_64.AppImage \
             --appdir AppDir \
             --desktop-file AppDir/usr/share/applications/org.linuxkeyboards.LinuxKeyboards.desktop \
-            --icon-file AppDir/usr/share/icons/hicolor/scalable/apps/org.linuxkeyboards.LinuxKeyboards.svg \
+            --icon-file AppDir/usr/share/icons/hicolor/256x256/apps/org.linuxkeyboards.LinuxKeyboards.png \
             --plugin qt
 
-          # Stage 2: prune genuinely unused Qt bloat (keep Fusion, Basic, Universal,
-          # FluentWinUI3, Material, SVG/PNG imageformats, iconengines, platformthemes,
-          # TLS, Wayland/XCB/offscreen platforms)
+          cp AppDir/usr/share/icons/hicolor/256x256/apps/org.linuxkeyboards.LinuxKeyboards.png AppDir/.DirIcon
+
           rm -rf \
             AppDir/usr/translations \
             AppDir/usr/plugins/sqldrivers \
@@ -155,16 +295,13 @@ jobs:
             AppDir/usr/qml/QtQuick/Controls/Windows \
             AppDir/usr/lib/libQt6QuickControls2Imagine*.so*
 
-          # Strip debug symbols using the host Ubuntu 24.04 strip (safe for .relr.dyn)
           strip --strip-unneeded AppDir/usr/bin/linux-keyboards || true
           find AppDir/usr -type f \( -name '*.so' -o -name '*.so.*' \) -exec strip --strip-unneeded {} + 2>/dev/null || true
 
-          # Stage 3: package the trimmed, stripped AppDir into an xz-compressed AppImage
           linuxdeploy-x86_64.AppImage \
             --appdir AppDir \
             --output appimage
 
-          # linuxdeploy writes .zsync alongside the AppImage (or in cwd); move into dist/out if needed
           for f in linux-keyboards-*.AppImage linux-keyboards-*.AppImage.zsync; do
             [ -f "$f" ] && mv "$f" dist/out/ || true
           done
@@ -174,7 +311,6 @@ jobs:
         run: |
           APPIMG="$(ls dist/out/linux-keyboards-*.AppImage | head -n1)"
           chmod +x "${APPIMG}"
-          # Verify default system theme launches cleanly even when org.kde.desktop is exported
           set +e
           timeout 4 env \
             APPIMAGE_EXTRACT_AND_RUN=1 \
@@ -191,13 +327,38 @@ jobs:
           fi
           echo "AppImage smoke test passed."
 
+      - name: Upload AppImage artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-appimage
+          path: dist/out/*
+
+  publish:
+    needs: [meta, build-deb, build-rpm, build-arch, build-appimage]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository (for nightly tag update)
+        if: needs.meta.outputs.tag == 'nightly'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git clone --depth=1 "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" .
+          git fetch --depth=1 origin "${GITHUB_SHA}"
+          git checkout "${GITHUB_SHA}"
+
+      - name: Download all release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist/out
+          merge-multiple: true
+
       - name: Generate checksums
         run: |
-          (cd dist/out && sha256sum linux-keyboards-* 70-linux-keyboards.rules > SHA256SUMS.txt)
+          (cd dist/out && sha256sum * > SHA256SUMS.txt)
           cat dist/out/SHA256SUMS.txt
 
       - name: Update nightly tag
-        if: steps.meta.outputs.tag == 'nightly'
+        if: needs.meta.outputs.tag == 'nightly'
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -207,15 +368,11 @@ jobs:
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ steps.meta.outputs.tag }}
-          name: ${{ steps.meta.outputs.name }}
-          prerelease: ${{ steps.meta.outputs.prerelease == 'true' }}
-          make_latest: ${{ steps.meta.outputs.make_latest }}
-          generate_release_notes: ${{ steps.meta.outputs.generate_notes == 'true' }}
-          body: ${{ steps.meta.outputs.body }}
+          tag_name: ${{ needs.meta.outputs.tag }}
+          name: ${{ needs.meta.outputs.name }}
+          prerelease: ${{ needs.meta.outputs.prerelease == 'true' }}
+          make_latest: ${{ needs.meta.outputs.make_latest }}
+          generate_release_notes: ${{ needs.meta.outputs.generate_notes == 'true' }}
+          body: ${{ needs.meta.outputs.body }}
           files: |
-            dist/out/*.AppImage
-            dist/out/*.AppImage.zsync
-            dist/out/*.tar.gz
-            dist/out/70-linux-keyboards.rules
-            dist/out/SHA256SUMS.txt
+            dist/out/*

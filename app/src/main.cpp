@@ -46,7 +46,9 @@ int main(int argc, char **argv) {
         qInfo().nospace() << "theme debug: platform=" << QGuiApplication::platformName()
                           << " qStyle=" << (QApplication::style() ? QApplication::style()->objectName() : QStringLiteral("none"))
                           << " qqcStyle=" << QQuickStyle::name()
+#if QT_VERSION >= QT_VERSION_CHECK(6, 5, 0)
                           << " colorScheme=" << int(QGuiApplication::styleHints()->colorScheme())
+#endif
                           << " window=" << p.color(QPalette::Window).name()
                           << " windowText=" << p.color(QPalette::WindowText).name()
                           << " base=" << p.color(QPalette::Base).name()

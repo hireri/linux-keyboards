@@ -8,4 +8,4 @@ Terminal=false
 Categories=Settings;HardwareSettings;
 Keywords=keyboard;rgb;lighting;backlight;keymap;via;qmk;epomaker;galaxy70;sonix;
 StartupNotify=false
-StartupWMClass=linux-keyboards
+StartupWMClass=org.linuxkeyboards.LinuxKeyboards
