@@ -97,7 +97,10 @@ lk_add_resources(linux-keyboards)
 
 include(GNUInstallDirs)
 
-install(TARGETS linux-keyboards RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+install(TARGETS linux-keyboards
+    RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+    BUNDLE DESTINATION .
+)
 if(UNIX AND NOT APPLE)
     install(FILES resources/packaging/org.linuxkeyboards.LinuxKeyboards.desktop
             DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
