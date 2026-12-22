@@ -13,7 +13,13 @@ jobs:
   release-linux:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout repository (SHA-256 safe)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git clone --depth=1 "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" .
+          git fetch --depth=1 origin "${GITHUB_SHA}"
+          git checkout "${GITHUB_SHA}"
 
       - name: Install Qt 6 & hidapi dependencies
         run: |
@@ -36,7 +42,8 @@ jobs:
           TAG="${GITHUB_REF_NAME:-dev}"
           PKG="linux-keyboards-${TAG}-linux-x86_64"
           cmake --install app/build --prefix "dist/${PKG}"
-          cp README.md LICENSE "dist/${PKG}/"
+          cp LICENSE "dist/${PKG}/"
+          [ -f README.md ] && cp README.md "dist/${PKG}/" || true
           mkdir -p dist/out
           tar -C dist -czf "dist/out/${PKG}.tar.gz" "${PKG}"
           (cd dist/out && sha256sum "${PKG}.tar.gz" > SHA256SUMS.txt)
