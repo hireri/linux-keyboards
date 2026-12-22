@@ -79,6 +79,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          git config --global --add safe.directory "$PWD"
           git clone --depth=1 "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" .
           git fetch --depth=1 origin "${GITHUB_SHA}"
           git checkout "${GITHUB_SHA}"
@@ -146,6 +147,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          git config --global --add safe.directory "$PWD"
           git clone --depth=1 "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" .
           git fetch --depth=1 origin "${GITHUB_SHA}"
           git checkout "${GITHUB_SHA}"
@@ -185,6 +187,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          git config --global --add safe.directory "$PWD"
           git clone --depth=1 "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" .
           git fetch --depth=1 origin "${GITHUB_SHA}"
           git checkout "${GITHUB_SHA}"
@@ -229,6 +232,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          git config --global --add safe.directory "$PWD"
           git clone --depth=1 "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" .
           git fetch --depth=1 origin "${GITHUB_SHA}"
           git checkout "${GITHUB_SHA}"
@@ -356,6 +360,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          git config --global --add safe.directory "$PWD"
           git clone --depth=1 "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" .
           git fetch --depth=1 origin "${GITHUB_SHA}"
           git checkout "${GITHUB_SHA}"
