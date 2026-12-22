@@ -1,0 +1,38 @@
+{
+  "id": "gruvbox-dark",
+  "name": "Gruvbox Dark",
+  "author": "Gruvbox",
+  "description": "Retro groove warm dark palette with burnt orange accent",
+  "order": 70,
+  "qstyle": "Fusion",
+  "colors": {
+    "Window": "#282828",
+    "WindowText": "#ebdbb2",
+    "Base": "#1d2021",
+    "AlternateBase": "#32302f",
+    "Button": "#3c3836",
+    "ButtonText": "#ebdbb2",
+    "Text": "#ebdbb2",
+    "BrightText": "#fbf1c7",
+    "Highlight": "#fe8019",
+    "HighlightedText": "#1d2021",
+    "ToolTipBase": "#1d2021",
+    "ToolTipText": "#ebdbb2",
+    "Link": "#83a598",
+    "Dark": "#141617",
+    "Mid": "#3c3836",
+    "Light": "#504945",
+    "DisabledText": "#928374"
+  },
+  "chrome": {
+    "sidebar": "#1d2021",
+    "stageTop": "#282828",
+    "stageBot": "#181a1b",
+    "border": "#504945",
+    "borderSoft": "#3c3836",
+    "muted": "#a89984",
+    "radius": 6,
+    "swatchRadius": 15,
+    "classicBevel": false
+  }
+}

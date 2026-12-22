@@ -1,0 +1,38 @@
+{
+  "id": "catppuccin-mocha",
+  "name": "Catppuccin Mocha",
+  "author": "Catppuccin",
+  "description": "Soothing pastel dark theme with mauve accent",
+  "order": 30,
+  "qstyle": "Fusion",
+  "colors": {
+    "Window": "#1e1e2e",
+    "WindowText": "#cdd6f4",
+    "Base": "#181825",
+    "AlternateBase": "#242437",
+    "Button": "#313244",
+    "ButtonText": "#cdd6f4",
+    "Text": "#cdd6f4",
+    "BrightText": "#ffffff",
+    "Highlight": "#cba6f7",
+    "HighlightedText": "#11111b",
+    "ToolTipBase": "#181825",
+    "ToolTipText": "#cdd6f4",
+    "Link": "#89b4fa",
+    "Dark": "#11111b",
+    "Mid": "#313244",
+    "Light": "#45475a",
+    "DisabledText": "#6c7086"
+  },
+  "chrome": {
+    "sidebar": "#181825",
+    "stageTop": "#1e1e2e",
+    "stageBot": "#11111b",
+    "border": "#45475a",
+    "borderSoft": "#313244",
+    "muted": "#a6adc8",
+    "radius": 10,
+    "swatchRadius": 15,
+    "classicBevel": false
+  }
+}

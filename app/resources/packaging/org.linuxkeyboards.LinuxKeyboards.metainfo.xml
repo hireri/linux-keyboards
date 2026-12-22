@@ -15,6 +15,8 @@
       an automatic geometry-based vector fallback for any supported board.
     </p>
   </description>
+  <url type="homepage">https://github.com/hireri/linux-keyboards</url>
+  <url type="bugtracker">https://github.com/hireri/linux-keyboards/issues</url>
   <launchable type="desktop-id">org.linuxkeyboards.LinuxKeyboards.desktop</launchable>
   <categories>
     <category>Settings</category>

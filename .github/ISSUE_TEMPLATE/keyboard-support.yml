@@ -1,0 +1,44 @@
+name: Request Keyboard / Protocol Support
+description: Request support for a new keyboard model or Hall-Effect / RGB protocol
+title: "[Keyboard Support]: "
+labels: ["hardware-support"]
+body:
+  - type: input
+    id: model
+    attributes:
+      label: Keyboard Model
+      placeholder: e.g. AULA HERO 68 HE, Keychron Q1 HE, Wooting 60HE
+    validations:
+      required: true
+  - type: input
+    id: vidpid
+    attributes:
+      label: USB VID:PID (from `lsusb`)
+      placeholder: e.g. 372e:103e
+    validations:
+      required: true
+  - type: input
+    id: driver_url
+    attributes:
+      label: Official Web Driver URL or Software
+      placeholder: e.g. https://hero.aulastar.com/ or VIA / Vial
+  - type: textarea
+    id: hidraw
+    attributes:
+      label: "`lsusb` and `hidraw` Report Descriptor Output"
+      description: Plug in the keyboard wired over USB and paste the output of `lsusb` and `/sys/class/hidraw/hidraw*/device/uevent` + `report_descriptor`.
+      render: shell
+    validations:
+      required: true
+  - type: checkboxes
+    id: features
+    attributes:
+      label: Features Supported by This Keyboard
+      options:
+        - label: Per-key RGB
+        - label: Built-in RGB effects
+        - label: Dynamic Keymap / Layers
+        - label: Adjustable Actuation Point
+        - label: Rapid Trigger
+        - label: SOCD / Snap Tap
+        - label: Polling Rate / Onboard Profiles

@@ -4,7 +4,6 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <dirent.h>
 #include <fstream>
 #include <hidapi/hidapi.h>
 #include <sstream>
@@ -84,16 +83,39 @@ DescTotals parseDescriptor(const std::vector<uint8_t> &d) {
     return t;
 }
 
-void readSysfs(const std::string &node, std::string &name, DescTotals &totals) {
+void readDescriptorInfo(const std::string &path, const std::string &node,
+                        std::string &name, DescTotals &totals) {
+#ifdef __linux__
     std::string base = "/sys/class/hidraw/" + node + "/device/";
     std::ifstream ue(base + "uevent");
     std::string line;
     while (std::getline(ue, line))
         if (line.rfind("HID_NAME=", 0) == 0) name = line.substr(9);
     std::ifstream rd(base + "report_descriptor", std::ios::binary);
-    if (!rd) return;
-    std::vector<uint8_t> d((std::istreambuf_iterator<char>(rd)), std::istreambuf_iterator<char>());
-    if (!d.empty()) totals = parseDescriptor(d);
+    if (rd) {
+        std::vector<uint8_t> d((std::istreambuf_iterator<char>(rd)), std::istreambuf_iterator<char>());
+        if (!d.empty()) {
+            totals = parseDescriptor(d);
+            return;
+        }
+    }
+#else
+    (void)node;
+    (void)name;
+#endif
+    // Cross-platform fallback via hidapi (Windows / macOS / Linux without sysfs)
+    if (!path.empty()) {
+        hid_device *h = hid_open_path(path.c_str());
+        if (h) {
+            std::vector<uint8_t> d(4096);
+            int n = hid_get_report_descriptor(h, d.data(), d.size());
+            hid_close(h);
+            if (n > 0) {
+                d.resize(size_t(n));
+                totals = parseDescriptor(d);
+            }
+        }
+    }
 }
 
 }  // namespace
@@ -117,7 +139,7 @@ std::vector<Interface> list() {
         i.usage = p->usage;
         i.iface = p->interface_number;
         DescTotals t;
-        readSysfs(i.node, i.name, t);
+        readDescriptorInfo(i.path, i.node, i.name, t);
         i.inBytes = t.inBits / 8;
         i.outBytes = t.outBits / 8;
         i.featBytes = t.featBits / 8;

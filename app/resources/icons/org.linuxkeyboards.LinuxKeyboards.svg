@@ -1,26 +1,26 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
-  <defs>
-    <linearGradient id="g" x1="0" y1="0" x2="1" y2="0">
-      <stop offset="0" stop-color="#ff3b30"/>
-      <stop offset="0.35" stop-color="#ffcc00"/>
-      <stop offset="0.65" stop-color="#34c759"/>
-      <stop offset="1" stop-color="#0a84ff"/>
-    </linearGradient>
-  </defs>
-  <rect x="8" y="8" width="112" height="112" rx="26" fill="#11131a"/>
-  <rect x="8" y="8" width="112" height="112" rx="26" fill="none" stroke="url(#g)" stroke-width="4"/>
-  <rect x="24" y="44" width="80" height="44" rx="10" fill="#1b1e27"/>
-  <g fill="url(#g)">
-    <rect x="30" y="50" width="10" height="10" rx="3"/>
-    <rect x="44" y="50" width="10" height="10" rx="3"/>
-    <rect x="58" y="50" width="10" height="10" rx="3"/>
-    <rect x="72" y="50" width="10" height="10" rx="3"/>
-    <rect x="86" y="50" width="12" height="10" rx="3"/>
-    <rect x="30" y="64" width="16" height="10" rx="3"/>
-    <rect x="50" y="64" width="46" height="10" rx="4"/>
-    <rect x="30" y="78" width="12" height="6" rx="2"/>
-    <rect x="46" y="78" width="12" height="6" rx="2"/>
-    <rect x="62" y="78" width="12" height="6" rx="2"/>
-    <rect x="78" y="78" width="20" height="6" rx="2"/>
-  </g>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <!-- Outer keycap base / bottom skirt -->
+  <rect x="0" y="0" width="1024" height="1024" rx="208" fill="#beb8a6"/>
+
+  <!-- Upper keycap bevel (flush with top and sides) -->
+  <rect x="0" y="0" width="1024" height="888" rx="208" fill="#dcd7c9"/>
+
+  <!-- Top keycap face -->
+  <rect x="120" y="88" width="784" height="712" rx="124" fill="#f0ece2"/>
+
+  <!-- Bold geometric K legend (pure path, optically centered on top face) -->
+  <path d="M 328 228
+           H 432
+           V 414
+           L 582 228
+           H 704
+           L 552 416
+           L 712 660
+           H 586
+           L 472 486
+           L 432 536
+           V 660
+           H 328
+           Z"
+        fill="#364045"/>
 </svg>

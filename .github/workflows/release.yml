@@ -1,0 +1,52 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release-linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Qt 6 & hidapi dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build pkg-config \
+            qt6-base-dev qt6-declarative-dev qt6-shadertools-dev \
+            libqt6svg6-dev qml6-module-qtquick qml6-module-qtquick-controls \
+            qml6-module-qtquick-layouts qml6-module-qtquick-dialogs \
+            libhidapi-dev
+
+      - name: Configure & Build
+        run: |
+          cmake -S app -B app/build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build app/build -j"$(nproc)"
+
+      - name: Stage release bundle
+        id: stage
+        run: |
+          TAG="${GITHUB_REF_NAME:-dev}"
+          PKG="linux-keyboards-${TAG}-linux-x86_64"
+          cmake --install app/build --prefix "dist/${PKG}"
+          cp README.md LICENSE "dist/${PKG}/"
+          mkdir -p dist/out
+          tar -C dist -czf "dist/out/${PKG}.tar.gz" "${PKG}"
+          (cd dist/out && sha256sum "${PKG}.tar.gz" > SHA256SUMS.txt)
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            dist/out/*.tar.gz
+            dist/out/SHA256SUMS.txt

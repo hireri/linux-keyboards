@@ -11,7 +11,26 @@ ApplicationWindow {
     minimumHeight: 540
     visible: true
     title: bridge.hasDevice ? (bridge.deviceName + " · Linux Keyboards") : "Linux Keyboards"
-    color: palette.window
+    color: theme.colWindow
+    palette.window: theme.colWindow
+    palette.windowText: theme.colText
+    palette.base: theme.colBase
+    palette.alternateBase: theme.colAlternateBase
+    palette.button: theme.colButton
+    palette.buttonText: theme.colButtonText
+    palette.text: theme.colText
+    palette.highlight: theme.colAccent
+    palette.highlightedText: theme.colOnAccent
+    palette.dark: theme.colDark
+    palette.mid: theme.colMid
+    palette.light: theme.colLight
+    palette.toolTipBase: theme.colToolTipBase
+    palette.toolTipText: theme.colToolTipText
+    palette.link: theme.colLink
+    palette.placeholderText: theme.colMuted
+    palette.disabled.windowText: theme.colDisabledText
+    palette.disabled.text: theme.colDisabledText
+    palette.disabled.buttonText: theme.colDisabledText
 
     // ------------------------------------------------------------------ state
     property var swatches: ["#ff3b30", "#ff9500", "#ffcc00", "#34c759", "#00c7be", "#30b0c7",
@@ -37,11 +56,61 @@ ApplicationWindow {
         var t = [];
         if (bridge.hasPerKeyRgb) t.push({ key: "perkey", title: "Per-key" });
         if (bridge.hasEffects) t.push({ key: "effects", title: "Effects" });
+        if (bridge.hasActuation || bridge.hasRapidTrigger) t.push({ key: "actuation", title: "Actuation" });
         if (bridge.hasKeymap) t.push({ key: "keymap", title: "Keymap" });
+        if (bridge.hasSocd || bridge.hasPollingRate || bridge.profileCount > 0) t.push({ key: "device", title: "Device" });
         return t;
     }
     property int tab: 0
     readonly property string activeMode: (tab >= 0 && tab < availableTabs.length) ? availableTabs[tab].key : ""
+
+    // Hall-Effect Actuation & SOCD UI state
+    property var selectedActKeys: []
+    property double actPointMm: 2.0
+    property bool rtEnabled: false
+    property double rtPressMm: 0.30
+    property double rtReleaseMm: 0.30
+    property bool dzEnabled: true
+    property double dzTopMm: 0.10
+    property double dzBottomMm: 0.10
+    property int socdKeyA: -1
+    property int socdKeyB: -1
+    property int socdMode: 1
+
+    function loadActuationEditorFromKey(idx) {
+        var arr = bridge.actuationData;
+        if (idx >= 0 && idx < arr.length) {
+            var a = arr[idx];
+            win.actPointMm = a.actuationMm;
+            win.rtEnabled = !!a.rapidTrigger;
+            win.rtPressMm = a.rtPressMm;
+            win.rtReleaseMm = a.rtReleaseMm;
+            win.dzEnabled = !!a.deadzoneEnabled;
+            win.dzTopMm = a.deadzoneTopMm;
+            win.dzBottomMm = a.deadzoneBottomMm;
+        }
+    }
+    function toggleActKey(idx, additive) {
+        var cur = win.selectedActKeys.slice();
+        if (additive) {
+            var pos = cur.indexOf(idx);
+            if (pos >= 0) cur.splice(pos, 1);
+            else cur.push(idx);
+        } else {
+            if (cur.length === 1 && cur[0] === idx) cur = [];
+            else cur = [idx];
+        }
+        win.selectedActKeys = cur;
+        if (cur.length > 0) loadActuationEditorFromKey(cur[cur.length - 1]);
+    }
+    function selectKeysByLabels(labels) {
+        var out = [];
+        for (var i = 0; i < win.keyLabels.length; i++) {
+            if (labels.indexOf(win.keyLabels[i]) >= 0) out.push(i);
+        }
+        win.selectedActKeys = out;
+        if (out.length > 0) loadActuationEditorFromKey(out[0]);
+    }
 
     // VIA keymap state
     property int currentLayer: 0
@@ -49,19 +118,24 @@ ApplicationWindow {
     property var keymapLabels: []
     property string keycodeFilter: ""
 
-    // ---- native system palette (adapts to Darkly / Breeze / Fusion, light or dark)
-    readonly property color colWindow: palette.window
-    readonly property color colText: palette.windowText
-    readonly property color colBase: palette.base
-    readonly property color colDark: palette.dark
-    readonly property color colAccent: palette.highlight
-    readonly property color colOnAccent: lumC(colAccent) > 0.55 ? "#111114" : "#ffffff"
-    readonly property color colBorder: alpha(colText, 0.14)
-    readonly property color colBorderSoft: alpha(colText, 0.08)
-    readonly property color colMuted: alpha(colText, 0.56)
-    readonly property color colSidebar: mix(colWindow, colBase, 0.58)
-    readonly property color colStageTop: mix(colWindow, colDark, 0.12)
-    readonly property color colStageBot: mix(colWindow, colDark, 0.28)
+    // ---- active theme palette & chrome tokens (System/Native or built-in/custom theme)
+    readonly property color colWindow: theme.colWindow
+    readonly property color colText: theme.colText
+    readonly property color colBase: theme.colBase
+    readonly property color colDark: theme.colDark
+    readonly property color colLight: theme.colLight
+    readonly property color colAccent: theme.colAccent
+    readonly property color colOnAccent: theme.colOnAccent
+    readonly property color colBorder: theme.colBorder
+    readonly property color colBorderSoft: theme.colBorderSoft
+    readonly property color colMuted: theme.colMuted
+    readonly property color colSidebar: theme.colSidebar
+    readonly property color colStageTop: theme.colStageTop
+    readonly property color colStageBot: theme.colStageBot
+    readonly property int uiRadius: theme.radius
+    readonly property int swatchRadius: theme.swatchRadius
+    readonly property bool classicBevel: theme.classicBevel
+    readonly property bool stageIsDark: lumC(colStageBot) < 0.45
 
     function alpha(c, a) { return Qt.rgba(c.r, c.g, c.b, a); }
     function lumC(c) { return 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b; }
@@ -211,6 +285,7 @@ ApplicationWindow {
     onActiveModeChanged: {
         win.eyedropperMode = false;
         bridge.previewActive = bridge.hasDevice && (win.activeMode === "effects");
+        if (win.activeMode !== "actuation" && bridge.liveTravelActive) bridge.liveTravelActive = false;
         if (win.activeMode === "effects") syncEffectPreview();
         if (win.activeMode === "keymap" && bridge.hasKeymap && !bridge.isOfflinePreview) bridge.readKeymapLayer(win.currentLayer);
         scheduleSessionSave();
@@ -317,6 +392,7 @@ ApplicationWindow {
                     anchors.centerIn: parent
                     enabled: false
                     icon.name: "input-keyboard"
+                    icon.color: "transparent"
                     icon.width: 34; icon.height: 34
                     opacity: 0.85
                 }
@@ -335,7 +411,7 @@ ApplicationWindow {
                 wrapMode: Text.WordWrap
                 color: win.colMuted
                 font.pixelSize: 13
-                text: "Connect a Galaxy 70 or QMK/VIA keyboard. If it's already plugged in, check udev permissions."
+                text: "Connect a Galaxy 70, QMK/VIA, or Hall-Effect keyboard. If it's already plugged in, check udev permissions."
             }
 
             RowLayout {
@@ -352,9 +428,31 @@ ApplicationWindow {
                 }
 
                 Button {
+                    enabled: !win.busy
+                    icon.name: "download"
+                    text: "Fetch online"
+                    ToolTip.visible: hovered
+                    ToolTip.text: "Download VIA definitions & presets once for plugged-in USB keyboards"
+                    onClicked: bridge.fetchOnlineDefinitions(true)
+                }
+
+                Button {
                     icon.name: "applications-graphics"
+                    icon.color: "transparent"
                     text: "Presets & Lab"
                     onClicked: presetLabDialog.openLab()
+                }
+
+                Button {
+                    icon.name: "input-keyboard"
+                    text: "Preview HERO 68 HE"
+                    onClicked: bridge.openOfflineDevice("bytetech_he")
+                }
+
+                Button {
+                    icon.name: "help-about"
+                    text: "Request keyboard support"
+                    onClicked: requestSupportDialog.openDialog()
                 }
             }
         }
@@ -399,7 +497,11 @@ ApplicationWindow {
 
                         ToolButton {
                             icon.name: "applications-graphics"
-                            implicitWidth: 28; implicitHeight: 28
+                            icon.color: "transparent"
+                            icon.width: 16; icon.height: 16
+                            implicitWidth: 30; implicitHeight: 30
+                            topInset: 0; bottomInset: 0; leftInset: 0; rightInset: 0
+                            topPadding: 4; bottomPadding: 4; leftPadding: 4; rightPadding: 4
                             ToolTip.visible: hovered
                             ToolTip.text: "Preset Lab (Ctrl+L)"
                             onClicked: presetLabDialog.openLab()
@@ -407,7 +509,10 @@ ApplicationWindow {
 
                         ToolButton {
                             icon.name: "documentinfo"
-                            implicitWidth: 28; implicitHeight: 28
+                            icon.width: 16; icon.height: 16
+                            implicitWidth: 30; implicitHeight: 30
+                            topInset: 0; bottomInset: 0; leftInset: 0; rightInset: 0
+                            topPadding: 4; bottomPadding: 4; leftPadding: 4; rightPadding: 4
                             ToolTip.visible: hovered
                             ToolTip.text: "Keyboard specs & info"
                             onClicked: specsDialog.openSpecs()
@@ -415,7 +520,10 @@ ApplicationWindow {
 
                         ToolButton {
                             icon.name: "configure"
-                            implicitWidth: 28; implicitHeight: 28
+                            icon.width: 16; icon.height: 16
+                            implicitWidth: 30; implicitHeight: 30
+                            topInset: 0; bottomInset: 0; leftInset: 0; rightInset: 0
+                            topPadding: 4; bottomPadding: 4; leftPadding: 4; rightPadding: 4
                             ToolTip.visible: hovered
                             ToolTip.text: "Settings (Ctrl+,)"
                             onClicked: settingsDialog.open()
@@ -448,8 +556,10 @@ ApplicationWindow {
                         ToolButton {
                             visible: bridge.hasBattery && !bridge.isOfflinePreview
                             icon.name: "view-refresh"
-                            implicitWidth: 24; implicitHeight: 24
-                            padding: 0
+                            icon.width: 14; icon.height: 14
+                            implicitWidth: 26; implicitHeight: 26
+                            topInset: 0; bottomInset: 0; leftInset: 0; rightInset: 0
+                            topPadding: 2; bottomPadding: 2; leftPadding: 2; rightPadding: 2
                             ToolTip.visible: hovered
                             ToolTip.text: "Refresh battery"
                             onClicked: bridge.readBattery()
@@ -457,8 +567,10 @@ ApplicationWindow {
                         ToolButton {
                             visible: bridge.isOfflinePreview
                             icon.name: "view-refresh"
-                            implicitWidth: 24; implicitHeight: 24
-                            padding: 0
+                            icon.width: 14; icon.height: 14
+                            implicitWidth: 26; implicitHeight: 26
+                            topInset: 0; bottomInset: 0; leftInset: 0; rightInset: 0
+                            topPadding: 2; bottomPadding: 2; leftPadding: 2; rightPadding: 2
                             ToolTip.visible: hovered
                             ToolTip.text: "Scan for hardware"
                             onClicked: bridge.refresh()
@@ -466,8 +578,10 @@ ApplicationWindow {
                         ToolButton {
                             visible: bridge.isOfflinePreview
                             icon.name: "window-close"
-                            implicitWidth: 24; implicitHeight: 24
-                            padding: 0
+                            icon.width: 14; icon.height: 14
+                            implicitWidth: 26; implicitHeight: 26
+                            topInset: 0; bottomInset: 0; leftInset: 0; rightInset: 0
+                            topPadding: 2; bottomPadding: 2; leftPadding: 2; rightPadding: 2
                             ToolTip.visible: hovered
                             ToolTip.text: "Close offline preview"
                             onClicked: bridge.closeOfflineDevice()
@@ -541,7 +655,10 @@ ApplicationWindow {
                             }
                             ToolButton {
                                 icon.name: "document-save"
+                                icon.width: 16; icon.height: 16
                                 implicitWidth: 30; implicitHeight: 30
+                                topInset: 0; bottomInset: 0; leftInset: 0; rightInset: 0
+                                topPadding: 4; bottomPadding: 4; leftPadding: 4; rightPadding: 4
                                 enabled: bridge.activeProfile.length > 0
                                 ToolTip.visible: hovered
                                 ToolTip.text: "Update \"" + bridge.activeProfile + "\""
@@ -552,7 +669,10 @@ ApplicationWindow {
                             }
                             ToolButton {
                                 icon.name: "list-add"
+                                icon.width: 16; icon.height: 16
                                 implicitWidth: 30; implicitHeight: 30
+                                topInset: 0; bottomInset: 0; leftInset: 0; rightInset: 0
+                                topPadding: 4; bottomPadding: 4; leftPadding: 4; rightPadding: 4
                                 ToolTip.visible: hovered
                                 ToolTip.text: "Save as new profile…"
                                 onClicked: {
@@ -562,7 +682,10 @@ ApplicationWindow {
                             }
                             ToolButton {
                                 icon.name: "edit-delete"
+                                icon.width: 16; icon.height: 16
                                 implicitWidth: 30; implicitHeight: 30
+                                topInset: 0; bottomInset: 0; leftInset: 0; rightInset: 0
+                                topPadding: 4; bottomPadding: 4; leftPadding: 4; rightPadding: 4
                                 enabled: bridge.activeProfile.length > 0
                                 ToolTip.visible: hovered
                                 ToolTip.text: "Delete profile"
@@ -586,7 +709,7 @@ ApplicationWindow {
                                     implicitHeight: 32
                                     Rectangle {
                                         anchors.centerIn: parent
-                                        width: 30; height: 30; radius: 15
+                                        width: 30; height: 30; radius: win.swatchRadius
                                         color: modelData
                                         readonly property bool selected: win.brush.toLowerCase() === modelData.toLowerCase()
                                         border.width: selected ? 3 : 1
@@ -606,7 +729,7 @@ ApplicationWindow {
                             Layout.fillWidth: true
                             spacing: 6
                             Rectangle {
-                                width: 28; height: 28; radius: 6
+                                width: 28; height: 28; radius: Math.min(6, win.uiRadius)
                                 color: win.brush
                                 border.color: win.colBorder; border.width: 1
                             }
@@ -621,9 +744,13 @@ ApplicationWindow {
                             }
                             ToolButton {
                                 icon.name: "color-picker"
+                                icon.color: "transparent"
+                                icon.width: 16; icon.height: 16
                                 checkable: true
                                 checked: win.eyedropperMode
                                 implicitWidth: 30; implicitHeight: 30
+                                topInset: 0; bottomInset: 0; leftInset: 0; rightInset: 0
+                                topPadding: 4; bottomPadding: 4; leftPadding: 4; rightPadding: 4
                                 ToolTip.visible: hovered
                                 ToolTip.text: "Eyedropper (or Alt+Click any key)"
                                 onClicked: win.eyedropperMode = checked
@@ -640,6 +767,10 @@ ApplicationWindow {
                             spacing: 6
                             ToolButton {
                                 icon.name: "edit-undo"
+                                icon.width: 16; icon.height: 16
+                                implicitWidth: 30; implicitHeight: 30
+                                topInset: 0; bottomInset: 0; leftInset: 0; rightInset: 0
+                                topPadding: 4; bottomPadding: 4; leftPadding: 4; rightPadding: 4
                                 enabled: bridge.canUndo
                                 ToolTip.visible: hovered
                                 ToolTip.text: "Undo (Ctrl+Z)"
@@ -647,6 +778,10 @@ ApplicationWindow {
                             }
                             ToolButton {
                                 icon.name: "edit-redo"
+                                icon.width: 16; icon.height: 16
+                                implicitWidth: 30; implicitHeight: 30
+                                topInset: 0; bottomInset: 0; leftInset: 0; rightInset: 0
+                                topPadding: 4; bottomPadding: 4; leftPadding: 4; rightPadding: 4
                                 enabled: bridge.canRedo
                                 ToolTip.visible: hovered
                                 ToolTip.text: "Redo (Ctrl+Y)"
@@ -655,6 +790,7 @@ ApplicationWindow {
                             Item { Layout.fillWidth: true }
                             Button {
                                 icon.name: "color-management"
+                                icon.color: "transparent"
                                 text: "Theme accent"
                                 ToolTip.visible: hovered
                                 ToolTip.text: "Set brush to active desktop accent (" + win.hexOf(win.colAccent) + ")"
@@ -677,6 +813,7 @@ ApplicationWindow {
                             Button {
                                 Layout.fillWidth: true
                                 icon.name: "edit-clear"
+                                icon.color: "transparent"
                                 text: "Clear"
                                 onClicked: bridge.fillAll("#000000")
                             }
@@ -711,7 +848,7 @@ ApplicationWindow {
                                 Layout.fillWidth: true
                                 spacing: 8
                                 Rectangle {
-                                    width: 28; height: 28; radius: 6
+                                    width: 28; height: 28; radius: Math.min(6, win.uiRadius)
                                     color: win.fxIsRainbow ? "transparent" : win.effectColor
                                     border.color: win.colBorder; border.width: 1
                                     gradient: win.fxIsRainbow ? rainbowGrad : null
@@ -750,7 +887,7 @@ ApplicationWindow {
                                 spacing: 8
 
                                 Rectangle {
-                                    width: 26; height: 26; radius: 13
+                                    width: 26; height: 26; radius: Math.min(13, win.swatchRadius)
                                     gradient: Gradient {
                                         orientation: Gradient.Horizontal
                                         GradientStop { position: 0.0; color: "#ff3b30" }
@@ -775,7 +912,7 @@ ApplicationWindow {
                                 Repeater {
                                     model: ["#ff3b30", "#ff9500", "#ffcc00", "#34c759", "#0a84ff", "#bf5af2", "#ffffff"]
                                     delegate: Rectangle {
-                                        width: 26; height: 26; radius: 13
+                                        width: 26; height: 26; radius: Math.min(13, win.swatchRadius)
                                         color: modelData
                                         enabled: win.fxUsesColor
                                         opacity: enabled ? 1.0 : 0.35
@@ -851,6 +988,371 @@ ApplicationWindow {
                         Item { Layout.fillHeight: true }
                     }
 
+                    // ---- Mode: Actuation & Rapid Trigger (Hall-Effect)
+                    ScrollView {
+                        anchors.fill: parent
+                        visible: win.activeMode === "actuation"
+                        clip: true
+                        contentWidth: availableWidth
+
+                        ColumnLayout {
+                            width: parent.width
+                            spacing: 12
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 6
+                                Label {
+                                    text: win.selectedActKeys.length > 0
+                                          ? (win.selectedActKeys.length + " key(s) selected")
+                                          : "All keys"
+                                    font.bold: true
+                                    Layout.fillWidth: true
+                                }
+                                Button {
+                                    text: "WASD"
+                                    implicitHeight: 26
+                                    onClicked: win.selectKeysByLabels(["W", "A", "S", "D"])
+                                }
+                                Button {
+                                    text: "All"
+                                    implicitHeight: 26
+                                    onClicked: win.selectedActKeys = []
+                                }
+                            }
+
+                            Label {
+                                Layout.fillWidth: true
+                                wrapMode: Text.WordWrap
+                                font.pixelSize: 11
+                                color: win.colMuted
+                                text: "Click a key on the keyboard to edit it, or Ctrl+click to select multiple keys. Leave empty to apply to all keys."
+                            }
+
+                            // Actuation point
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 4
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    Label { text: "Actuation point"; Layout.fillWidth: true }
+                                    Label { text: win.actPointMm.toFixed(2) + " mm"; font.bold: true }
+                                }
+                                Slider {
+                                    Layout.fillWidth: true
+                                    from: bridge.minTravelMm
+                                    to: bridge.maxTravelMm
+                                    stepSize: Math.max(0.05, bridge.travelStepMm)
+                                    value: win.actPointMm
+                                    onMoved: win.actPointMm = Math.round(value * 100) / 100
+                                }
+                            }
+
+                            // Rapid Trigger
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                visible: bridge.hasRapidTrigger
+                                spacing: 6
+
+                                Rectangle { Layout.fillWidth: true; height: 1; color: win.colBorderSoft }
+
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    Label { text: "Rapid Trigger"; font.bold: true; Layout.fillWidth: true }
+                                    Switch {
+                                        checked: win.rtEnabled
+                                        onToggled: win.rtEnabled = checked
+                                    }
+                                }
+
+                                ColumnLayout {
+                                    Layout.fillWidth: true
+                                    enabled: win.rtEnabled
+                                    opacity: enabled ? 1.0 : 0.45
+                                    spacing: 4
+
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        Label { text: "Press sensitivity"; Layout.fillWidth: true }
+                                        Label { text: win.rtPressMm.toFixed(2) + " mm"; font.bold: true }
+                                    }
+                                    Slider {
+                                        Layout.fillWidth: true
+                                        from: Math.max(0.05, bridge.travelStepMm)
+                                        to: Math.min(2.0, bridge.maxTravelMm)
+                                        stepSize: 0.05
+                                        value: win.rtPressMm
+                                        onMoved: win.rtPressMm = Math.round(value * 100) / 100
+                                    }
+
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        Label { text: "Release sensitivity"; Layout.fillWidth: true }
+                                        Label { text: win.rtReleaseMm.toFixed(2) + " mm"; font.bold: true }
+                                    }
+                                    Slider {
+                                        Layout.fillWidth: true
+                                        from: Math.max(0.05, bridge.travelStepMm)
+                                        to: Math.min(2.0, bridge.maxTravelMm)
+                                        stepSize: 0.05
+                                        value: win.rtReleaseMm
+                                        onMoved: win.rtReleaseMm = Math.round(value * 100) / 100
+                                    }
+                                }
+                            }
+
+                            // Deadzone
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                visible: bridge.hasDeadzone
+                                spacing: 6
+
+                                Rectangle { Layout.fillWidth: true; height: 1; color: win.colBorderSoft }
+
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    Label { text: "Deadzone"; font.bold: true; Layout.fillWidth: true }
+                                    Switch {
+                                        checked: win.dzEnabled
+                                        onToggled: win.dzEnabled = checked
+                                    }
+                                }
+
+                                ColumnLayout {
+                                    Layout.fillWidth: true
+                                    enabled: win.dzEnabled
+                                    opacity: enabled ? 1.0 : 0.45
+                                    spacing: 4
+
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        Label { text: "Top deadzone"; Layout.fillWidth: true }
+                                        Label { text: win.dzTopMm.toFixed(2) + " mm"; font.bold: true }
+                                    }
+                                    Slider {
+                                        Layout.fillWidth: true
+                                        from: 0.0; to: 1.0; stepSize: 0.05
+                                        value: win.dzTopMm
+                                        onMoved: win.dzTopMm = Math.round(value * 100) / 100
+                                    }
+
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        Label { text: "Bottom deadzone"; Layout.fillWidth: true }
+                                        Label { text: win.dzBottomMm.toFixed(2) + " mm"; font.bold: true }
+                                    }
+                                    Slider {
+                                        Layout.fillWidth: true
+                                        from: 0.0; to: 1.0; stepSize: 0.05
+                                        value: win.dzBottomMm
+                                        onMoved: win.dzBottomMm = Math.round(value * 100) / 100
+                                    }
+                                }
+                            }
+
+                            // Live travel visualizer toggle
+                            RowLayout {
+                                Layout.fillWidth: true
+                                visible: bridge.hasLiveTravel
+                                Label { text: "Live travel test"; Layout.fillWidth: true }
+                                Switch {
+                                    enabled: !bridge.isOfflinePreview
+                                    checked: bridge.liveTravelActive
+                                    onToggled: bridge.liveTravelActive = checked
+                                }
+                            }
+
+                            Button {
+                                Layout.fillWidth: true
+                                implicitHeight: 36
+                                highlighted: true
+                                icon.name: "dialog-ok-apply"
+                                enabled: !win.busy
+                                text: win.selectedActKeys.length > 0
+                                      ? ("Apply to " + win.selectedActKeys.length + " key(s)")
+                                      : "Apply to all keys"
+                                onClicked: bridge.applyActuation(
+                                    win.selectedActKeys, win.actPointMm, win.rtEnabled,
+                                    win.rtPressMm, win.rtReleaseMm, win.dzTopMm, win.dzBottomMm, win.dzEnabled)
+                            }
+
+                            Button {
+                                Layout.fillWidth: true
+                                icon.name: "download"
+                                text: "Read from keyboard"
+                                enabled: !win.busy && !bridge.isOfflinePreview
+                                onClicked: bridge.readActuation()
+                            }
+                        }
+                    }
+
+                    // ---- Mode: Device / Performance & SOCD
+                    ScrollView {
+                        anchors.fill: parent
+                        visible: win.activeMode === "device"
+                        clip: true
+                        contentWidth: availableWidth
+
+                        ColumnLayout {
+                            width: parent.width
+                            spacing: 12
+
+                            // Onboard profiles
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                visible: bridge.profileCount > 0
+                                spacing: 6
+                                Label { text: "Onboard Profile"; font.bold: true }
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 6
+                                    Repeater {
+                                        model: bridge.profileCount
+                                        delegate: Button {
+                                            Layout.fillWidth: true
+                                            text: "P" + (index + 1)
+                                            highlighted: bridge.activeProfileSlot === index
+                                            onClicked: bridge.setActiveProfileSlot(index)
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Polling rate
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                visible: bridge.hasPollingRate
+                                spacing: 6
+                                Label { text: "USB Polling Rate"; font.bold: true }
+                                ComboBox {
+                                    Layout.fillWidth: true
+                                    model: bridge.pollingRates
+                                    displayText: bridge.pollingRate + " Hz"
+                                    currentIndex: Math.max(0, bridge.pollingRates.indexOf(bridge.pollingRate))
+                                    delegate: ItemDelegate {
+                                        width: parent.width
+                                        text: modelData + " Hz"
+                                        highlighted: parent.highlightedIndex === index
+                                    }
+                                    onActivated: (idx) => {
+                                        if (idx >= 0 && idx < bridge.pollingRates.length) {
+                                            bridge.setPollingRate(bridge.pollingRates[idx]);
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Hardware toggles
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 4
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    Label { text: "Win Lock"; Layout.fillWidth: true }
+                                    Switch {
+                                        checked: bridge.winLock
+                                        onToggled: bridge.setWinLock(checked)
+                                    }
+                                }
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    Label { text: "Mac Mode"; Layout.fillWidth: true }
+                                    Switch {
+                                        checked: bridge.macMode
+                                        onToggled: bridge.setMacMode(checked)
+                                    }
+                                }
+                            }
+
+                            // SOCD / Snap Tap
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                visible: bridge.hasSocd
+                                spacing: 8
+
+                                Rectangle { Layout.fillWidth: true; height: 1; color: win.colBorderSoft }
+
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    Label { text: "SOCD / Snap Tap"; font.bold: true; Layout.fillWidth: true }
+                                    Button {
+                                        text: "A + D"
+                                        implicitHeight: 26
+                                        onClicked: {
+                                            var idxA = win.keyLabels.indexOf("A");
+                                            var idxD = win.keyLabels.indexOf("D");
+                                            if (idxA >= 0 && idxD >= 0) {
+                                                bridge.addSocdPair(idxA, idxD, win.socdMode);
+                                            }
+                                        }
+                                    }
+                                }
+
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 6
+                                    ComboBox {
+                                        id: socdComboA
+                                        Layout.fillWidth: true
+                                        model: win.keyLabels
+                                        currentIndex: win.socdKeyA >= 0 ? win.socdKeyA : Math.max(0, win.keyLabels.indexOf("A"))
+                                        onActivated: (idx) => win.socdKeyA = idx
+                                    }
+                                    Label { text: "+"; color: win.colMuted }
+                                    ComboBox {
+                                        id: socdComboB
+                                        Layout.fillWidth: true
+                                        model: win.keyLabels
+                                        currentIndex: win.socdKeyB >= 0 ? win.socdKeyB : Math.max(0, win.keyLabels.indexOf("D"))
+                                        onActivated: (idx) => win.socdKeyB = idx
+                                    }
+                                }
+
+                                ComboBox {
+                                    Layout.fillWidth: true
+                                    model: ["Neutral (both cancel)", "Last Input Priority", "Key A Priority", "Key B Priority"]
+                                    currentIndex: win.socdMode
+                                    onActivated: (idx) => win.socdMode = idx
+                                }
+
+                                Button {
+                                    Layout.fillWidth: true
+                                    highlighted: true
+                                    text: "Add SOCD Pair"
+                                    onClicked: {
+                                        var a = socdComboA.currentIndex;
+                                        var b = socdComboB.currentIndex;
+                                        if (a >= 0 && b >= 0 && a !== b) {
+                                            bridge.addSocdPair(a, b, win.socdMode);
+                                        } else {
+                                            win.showToast("Pick two different keys", true);
+                                        }
+                                    }
+                                }
+
+                                Repeater {
+                                    model: bridge.socdPairs
+                                    delegate: RowLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 6
+                                        readonly property var modeNames: ["Neutral", "Last Input", "Key A", "Key B"]
+                                        Label {
+                                            Layout.fillWidth: true
+                                            font.pixelSize: 12
+                                            text: (win.keyLabels[modelData.keyA] || "?") + " + " + (win.keyLabels[modelData.keyB] || "?")
+                                                  + " · " + (modeNames[modelData.mode] || ("Mode " + modelData.mode))
+                                        }
+                                        ToolButton {
+                                            icon.name: "edit-delete"
+                                            implicitWidth: 26; implicitHeight: 26
+                                            onClicked: bridge.removeSocdPair(modelData.keyA, modelData.keyB)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     // ---- Mode: Keymap (VIA)
                     ColumnLayout {
                         anchors.fill: parent
@@ -913,7 +1415,7 @@ ApplicationWindow {
                     Layout.fillWidth: true
                     height: 1
                     color: win.colBorderSoft
-                    visible: win.activeMode !== "keymap"
+                    visible: win.activeMode === "perkey" || win.activeMode === "effects"
                 }
 
                 ColumnLayout {
@@ -921,7 +1423,7 @@ ApplicationWindow {
                     Layout.margins: 18
                     Layout.topMargin: 12
                     spacing: 10
-                    visible: win.activeMode !== "keymap"
+                    visible: win.activeMode === "perkey" || win.activeMode === "effects"
 
                     RowLayout {
                         Layout.fillWidth: true
@@ -972,11 +1474,21 @@ ApplicationWindow {
             }
         }
 
-        // Crisp 1px vertical separator
-        Rectangle {
+        // Crisp separator (3D etched groove in classic Win9x mode)
+        Item {
             Layout.fillHeight: true
-            width: 1
-            color: win.colBorderSoft
+            width: win.classicBevel ? 2 : 1
+            Rectangle {
+                anchors.left: parent.left; anchors.top: parent.top; anchors.bottom: parent.bottom
+                width: 1
+                color: win.classicBevel ? win.colDark : win.colBorderSoft
+            }
+            Rectangle {
+                visible: win.classicBevel
+                anchors.right: parent.right; anchors.top: parent.top; anchors.bottom: parent.bottom
+                width: 1
+                color: win.colLight
+            }
         }
 
         // ============================================================ hero keyboard stage
@@ -986,6 +1498,22 @@ ApplicationWindow {
             gradient: Gradient {
                 GradientStop { position: 0.0; color: win.colStageTop }
                 GradientStop { position: 1.0; color: win.colStageBot }
+            }
+
+            // Classic Win9x sunken 3D bevel frame around the stage
+            Item {
+                visible: win.classicBevel
+                anchors.fill: parent
+                anchors.margins: 4
+                z: 10
+                Rectangle { anchors.top: parent.top; anchors.left: parent.left; anchors.right: parent.right; height: 1; color: "#808080" }
+                Rectangle { anchors.top: parent.top; anchors.left: parent.left; anchors.bottom: parent.bottom; width: 1; color: "#808080" }
+                Rectangle { anchors.top: parent.top; anchors.left: parent.left; anchors.right: parent.right; anchors.topMargin: 1; anchors.leftMargin: 1; anchors.rightMargin: 1; height: 1; color: "#404040" }
+                Rectangle { anchors.top: parent.top; anchors.left: parent.left; anchors.bottom: parent.bottom; anchors.topMargin: 1; anchors.leftMargin: 1; anchors.bottomMargin: 1; width: 1; color: "#404040" }
+                Rectangle { anchors.bottom: parent.bottom; anchors.left: parent.left; anchors.right: parent.right; height: 1; color: "#ffffff" }
+                Rectangle { anchors.top: parent.top; anchors.right: parent.right; anchors.bottom: parent.bottom; width: 1; color: "#ffffff" }
+                Rectangle { anchors.bottom: parent.bottom; anchors.left: parent.left; anchors.right: parent.right; anchors.bottomMargin: 1; anchors.leftMargin: 1; anchors.rightMargin: 1; height: 1; color: "#dfdfdf" }
+                Rectangle { anchors.top: parent.top; anchors.right: parent.right; anchors.bottom: parent.bottom; anchors.topMargin: 1; anchors.rightMargin: 1; anchors.bottomMargin: 1; width: 1; color: "#dfdfdf" }
             }
 
             // High-fidelity art-pack renderer (when an art pack is installed)
@@ -1038,10 +1566,15 @@ ApplicationWindow {
                 layout: win.keyLayout
                 colors: win.activeMode === "effects" ? bridge.previewColors : win.keyColors
                 keymapLabels: win.keymapLabels
+                actuationData: bridge.actuationData
+                liveTravel: bridge.liveTravel
+                maxTravelMm: bridge.maxTravelMm
+                selectedIndices: win.selectedActKeys
                 selectedIndex: win.selectedKeyIndex
                 brightness: win.brightness
                 previewMode: win.activeMode === "effects"
                 keymapMode: win.activeMode === "keymap"
+                actuationMode: win.activeMode === "actuation"
                 eyedropperMode: win.eyedropperMode
                 onStrokeStarted: bridge.beginStroke()
                 onPaintRequested: (index) => win.paint(index)
@@ -1049,43 +1582,8 @@ ApplicationWindow {
                 onEyedropRequested: (index) => win.eyedrop(index)
                 onKeyTriggered: (index) => bridge.triggerPreviewKey(index)
                 onKeySelected: (index) => win.selectedKeyIndex = index
+                onKeyToggled: (index, additive) => win.toggleActKey(index, additive)
                 onHoverIndexChanged: if (visible) win.hoveredKey = hoverIndex
-            }
-
-            // Clear stage indicator badge for offline preview / live-on-keyboard / static preview
-            Rectangle {
-                readonly property string badgeText:
-                    bridge.isOfflinePreview ? "Offline preview"
-                  : (win.activeMode === "effects" && win.transport === "wired" && bridge.liveApply) ? "Live on keyboard"
-                  : (win.activeMode === "effects" && !win.fxHasPreview) ? "Static preview"
-                  : ""
-                visible: badgeText.length > 0
-                anchors.top: parent.top
-                anchors.right: parent.right
-                anchors.margins: 16
-                radius: 12
-                implicitWidth: badgeRow.implicitWidth + 18
-                implicitHeight: 24
-                color: win.alpha(win.colWindow, 0.72)
-                border.color: win.colBorderSoft
-                border.width: 1
-
-                RowLayout {
-                    id: badgeRow
-                    anchors.centerIn: parent
-                    spacing: 6
-                    Rectangle {
-                        width: 7; height: 7; radius: 4
-                        color: bridge.isOfflinePreview ? "#bf5af2"
-                             : (win.transport === "wired" && bridge.liveApply) ? "#34c759"
-                             : win.colMuted
-                    }
-                    Label {
-                        text: parent.parent.badgeText
-                        font.pixelSize: 11
-                        color: win.colText
-                    }
-                }
             }
 
             // Quiet hover readout / transient toast below the keyboard
@@ -1168,6 +1666,7 @@ ApplicationWindow {
                 Label {
                     font.pixelSize: 12
                     color: stageReadout.cachedIsError ? "#ff453a"
+                         : win.classicBevel ? "#ffffff"
                          : stageReadout.cachedIsToast ? win.colText : win.colMuted
                     text: stageReadout.cachedText
                 }
@@ -1310,6 +1809,7 @@ ApplicationWindow {
                 Repeater {
                     model: [
                         { title: "General", icon: "preferences-system" },
+                        { title: "Appearance", icon: "preferences-desktop-theme" },
                         { title: "Display & Presets", icon: "preferences-desktop-display" },
                         { title: "Diagnostics", icon: "utilities-system-monitor" }
                     ]
@@ -1317,6 +1817,8 @@ ApplicationWindow {
                         Layout.fillWidth: true
                         text: modelData.title
                         icon.name: modelData.icon
+                        icon.color: "transparent"
+                        icon.width: 18; icon.height: 18
                         highlighted: settingsDialog.pageIndex === index
                         onClicked: settingsDialog.pageIndex = index
                     }
@@ -1341,6 +1843,8 @@ ApplicationWindow {
 
                 // Page 0: General
                 ColumnLayout {
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
                     spacing: 14
 
                     Label {
@@ -1390,8 +1894,214 @@ ApplicationWindow {
                     Item { Layout.fillHeight: true }
                 }
 
-                // Page 1: Display & Presets
+                // Page 1: Appearance (Themes)
                 ColumnLayout {
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    spacing: 12
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 8
+                        Label {
+                            text: "Appearance"
+                            font.pixelSize: 15
+                            font.bold: true
+                            Layout.fillWidth: true
+                        }
+                        Label {
+                            text: theme.currentThemeName
+                            font.pixelSize: 12
+                            color: win.colMuted
+                        }
+                    }
+
+                    ScrollView {
+                        id: themeScroll
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        Layout.minimumHeight: 220
+                        clip: true
+                        ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+
+                        GridLayout {
+                            width: themeScroll.availableWidth - 6
+                            columns: 2
+                            columnSpacing: 10
+                            rowSpacing: 10
+
+                            Repeater {
+                                model: theme.themes
+                                delegate: Rectangle {
+                                    Layout.fillWidth: true
+                                    implicitHeight: 92
+                                    radius: Math.min(8, win.uiRadius)
+                                    readonly property bool active: theme.currentThemeId === modelData.id
+                                    color: active ? win.alpha(win.colAccent, 0.14) : win.colBase
+                                    border.width: active ? 2 : 1
+                                    border.color: active ? win.colAccent : win.colBorder
+
+                                    RowLayout {
+                                        anchors.fill: parent
+                                        anchors.margins: 10
+                                        spacing: 10
+
+                                        // Mini window preview thumbnail
+                                        Rectangle {
+                                            Layout.preferredWidth: 74
+                                            Layout.preferredHeight: 54
+                                            radius: modelData.classicBevel ? 0 : 5
+                                            color: modelData.previewStage
+                                            border.width: 1
+                                            border.color: win.colBorder
+                                            clip: true
+
+                                            // Mini sidebar
+                                            Rectangle {
+                                                anchors.left: parent.left
+                                                anchors.top: parent.top
+                                                anchors.bottom: parent.bottom
+                                                width: 24
+                                                color: modelData.previewSidebar
+                                                Rectangle {
+                                                    anchors.left: parent.left; anchors.right: parent.right
+                                                    anchors.top: parent.top; anchors.margins: 4
+                                                    height: 4; radius: modelData.classicBevel ? 0 : 2
+                                                    color: modelData.previewText; opacity: 0.7
+                                                }
+                                                Rectangle {
+                                                    anchors.left: parent.left; anchors.right: parent.right
+                                                    anchors.bottom: parent.bottom; anchors.margins: 4
+                                                    height: 7; radius: modelData.classicBevel ? 0 : 2
+                                                    color: modelData.previewAccent
+                                                }
+                                            }
+                                            // Mini keyboard silhouette on stage
+                                            Rectangle {
+                                                anchors.right: parent.right; anchors.rightMargin: 6
+                                                anchors.verticalCenter: parent.verticalCenter
+                                                width: 38; height: 18
+                                                radius: modelData.classicBevel ? 0 : 3
+                                                color: modelData.previewWindow
+                                                border.width: 1
+                                                border.color: modelData.previewAccent
+                                            }
+                                        }
+
+                                        ColumnLayout {
+                                            Layout.fillWidth: true
+                                            Layout.fillHeight: true
+                                            spacing: 3
+
+                                            RowLayout {
+                                                Layout.fillWidth: true
+                                                spacing: 6
+                                                Label {
+                                                    text: modelData.name
+                                                    font.bold: true
+                                                    font.pixelSize: 13
+                                                    elide: Text.ElideRight
+                                                    Layout.fillWidth: true
+                                                }
+                                                Label {
+                                                    visible: !modelData.isBuiltIn
+                                                    text: "Custom"
+                                                    font.pixelSize: 10
+                                                    color: win.colAccent
+                                                }
+                                            }
+
+                                            Label {
+                                                text: modelData.description || modelData.author
+                                                font.pixelSize: 11
+                                                color: win.colMuted
+                                                wrapMode: Text.WordWrap
+                                                maximumLineCount: 2
+                                                elide: Text.ElideRight
+                                                Layout.fillWidth: true
+                                            }
+
+                                            Item { Layout.fillHeight: true }
+                                        }
+                                    }
+
+                                    MouseArea {
+                                        anchors.fill: parent
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: theme.applyTheme(modelData.id)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // 1-click relaunch banner when switching between QQC2 control styles (e.g. Win11 / Win10)
+                    Rectangle {
+                        visible: theme.restartRequired
+                        Layout.fillWidth: true
+                        implicitHeight: restartRow.implicitHeight + 16
+                        radius: Math.min(8, win.uiRadius)
+                        color: win.alpha(win.colAccent, 0.14)
+                        border.width: 1
+                        border.color: win.colAccent
+
+                        RowLayout {
+                            id: restartRow
+                            anchors.fill: parent
+                            anchors.margins: 8
+                            spacing: 10
+
+                            Label {
+                                Layout.fillWidth: true
+                                text: "Restart KeyStudio to load native " + theme.currentThemeName + " controls."
+                                font.pixelSize: 12
+                                wrapMode: Text.WordWrap
+                            }
+                            Button {
+                                highlighted: true
+                                icon.name: "view-refresh"
+                                text: "Restart now"
+                                onClicked: {
+                                    if (bridge.hasDevice && bridge.restoreSession) {
+                                        bridge.saveSessionState(win.currentUiState());
+                                    }
+                                    theme.restartApp();
+                                }
+                            }
+                        }
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 8
+                        Button {
+                            icon.name: "folder-open"
+                            icon.color: "transparent"
+                            text: "Themes folder"
+                            onClicked: theme.openThemesFolder()
+                        }
+                        Button {
+                            icon.name: "view-refresh"
+                            text: "Reload"
+                            onClicked: {
+                                theme.reloadThemes();
+                                showToast("Themes reloaded", false);
+                            }
+                        }
+                        Label {
+                            Layout.fillWidth: true
+                            text: "Drop custom theme.json files in the folder"
+                            font.pixelSize: 11
+                            color: win.colMuted
+                            elide: Text.ElideRight
+                        }
+                    }
+                }
+
+                // Page 2: Display & Presets
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
                     spacing: 14
 
                     Label {
@@ -1426,6 +2136,7 @@ ApplicationWindow {
                         }
                         Button {
                             icon.name: "folder-open"
+                            icon.color: "transparent"
                             text: "Open"
                             onClicked: bridge.openPresetsFolder()
                         }
@@ -1445,6 +2156,7 @@ ApplicationWindow {
                         }
                         Button {
                             icon.name: "applications-graphics"
+                            icon.color: "transparent"
                             text: "Open Preset Lab…"
                             onClicked: {
                                 settingsDialog.close();
@@ -1457,8 +2169,10 @@ ApplicationWindow {
                     Item { Layout.fillHeight: true }
                 }
 
-                // Page 2: Diagnostics
+                // Page 3: Diagnostics
                 ColumnLayout {
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
                     spacing: 12
 
                     RowLayout {
@@ -1469,6 +2183,11 @@ ApplicationWindow {
                             font.bold: true
                             Layout.fillWidth: true
                         }
+                        Label {
+                            text: settingsDialog.hidList.length + " interface" + (settingsDialog.hidList.length === 1 ? "" : "s")
+                            font.pixelSize: 12
+                            color: win.colMuted
+                        }
                         Button {
                             icon.name: "view-refresh"
                             text: "Rescan"
@@ -1476,57 +2195,73 @@ ApplicationWindow {
                         }
                     }
 
-                    Label {
-                        visible: settingsDialog.hidList.length === 0
-                        Layout.fillWidth: true
-                        text: "No vendor HID interfaces found. Check USB connection and udev rules."
-                        wrapMode: Text.WordWrap
-                        color: win.colMuted
-                    }
-
-                    ListView {
-                        id: diagView
+                    Rectangle {
                         Layout.fillWidth: true
                         Layout.fillHeight: true
+                        Layout.minimumHeight: 240
+                        radius: Math.min(8, win.uiRadius)
+                        color: win.colBase
+                        border.color: win.colBorder
+                        border.width: 1
                         clip: true
-                        boundsBehavior: Flickable.StopAtBounds
-                        visible: settingsDialog.hidList.length > 0
-                        model: settingsDialog.hidList
-                        ScrollBar.vertical: ScrollBar {}
 
-                        delegate: Item {
-                            width: diagView.width
-                            height: 52
+                        Label {
+                            visible: settingsDialog.hidList.length === 0
+                            anchors.centerIn: parent
+                            width: parent.width - 36
+                            horizontalAlignment: Text.AlignHCenter
+                            text: "No vendor HID interfaces found.\nCheck USB connection and udev rules."
+                            wrapMode: Text.WordWrap
+                            color: win.colMuted
+                        }
 
-                            RowLayout {
-                                anchors.left: parent.left
-                                anchors.right: parent.right
-                                anchors.verticalCenter: parent.verticalCenter
-                                anchors.rightMargin: 12
-                                spacing: 12
+                        ListView {
+                            id: diagView
+                            anchors.fill: parent
+                            anchors.margins: 1
+                            clip: true
+                            boundsBehavior: Flickable.StopAtBounds
+                            visible: settingsDialog.hidList.length > 0
+                            model: settingsDialog.hidList
+                            ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
 
-                                Label {
-                                    text: modelData.name
-                                    font.bold: true
-                                    font.pixelSize: 13
-                                    Layout.fillWidth: true
-                                    elide: Text.ElideRight
+                            delegate: Item {
+                                width: diagView.width
+                                height: 56
+
+                                ColumnLayout {
+                                    anchors.left: parent.left
+                                    anchors.right: parent.right
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    anchors.leftMargin: 14
+                                    anchors.rightMargin: 18
+                                    spacing: 3
+
+                                    Label {
+                                        text: modelData.name
+                                        font.bold: true
+                                        font.pixelSize: 13
+                                        Layout.fillWidth: true
+                                        elide: Text.ElideRight
+                                    }
+                                    Label {
+                                        text: "USB " + modelData.vidPid + "   ·   Usage " + modelData.usage
+                                        font.family: "monospace"
+                                        font.pixelSize: 12
+                                        color: win.colMuted
+                                        Layout.fillWidth: true
+                                        elide: Text.ElideRight
+                                    }
                                 }
-                                Label {
-                                    text: modelData.vidPid + "  ·  " + modelData.usage
-                                    font.family: "monospace"
-                                    font.pixelSize: 12
-                                    color: win.colMuted
-                                }
-                            }
 
-                            Rectangle {
-                                anchors.left: parent.left
-                                anchors.right: parent.right
-                                anchors.bottom: parent.bottom
-                                height: 1
-                                color: win.colBorderSoft
-                                visible: index < settingsDialog.hidList.length - 1
+                                Rectangle {
+                                    anchors.left: parent.left
+                                    anchors.right: parent.right
+                                    anchors.bottom: parent.bottom
+                                    height: 1
+                                    color: win.colBorderSoft
+                                    visible: index < settingsDialog.hidList.length - 1
+                                }
                             }
                         }
                     }
@@ -1556,6 +2291,107 @@ ApplicationWindow {
         id: picker
         title: "Brush colour"
         onAccepted: win.brush = win.hexOf(selectedColor)
+    }
+
+    // ------------------------------------------------------------------ Request Keyboard Support Dialog
+    Dialog {
+        id: requestSupportDialog
+        title: "Request Keyboard Support"
+        modal: true
+        anchors.centerIn: parent
+        width: Math.min(win.width - 64, 540)
+        leftPadding: 20; rightPadding: 20; topPadding: 8; bottomPadding: 16
+        standardButtons: Dialog.Close
+        header: Label { text: requestSupportDialog.title; font.bold: true; font.pixelSize: 15; leftPadding: 20; rightPadding: 20; topPadding: 16; bottomPadding: 6 }
+
+        property var detectedList: []
+        function openDialog() {
+            detectedList = bridge.detectedHidDevices();
+            open();
+        }
+        function buildIssueBody() {
+            var lines = ["Detected USB HID interfaces:"];
+            if (detectedList.length === 0) {
+                lines.push("(none detected — check USB cable and udev rules)");
+            } else {
+                for (var i = 0; i < detectedList.length; i++) {
+                    var d = detectedList[i];
+                    lines.push("- " + d.name + " (" + d.vidPid + ") " + d.usage);
+                }
+            }
+            lines.push("");
+            lines.push("Run `./tools/probe_hid.sh` for full report descriptors.");
+            return lines.join("\n");
+        }
+
+        ColumnLayout {
+            anchors.fill: parent
+            spacing: 10
+
+            Label {
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+                color: win.colMuted
+                font.pixelSize: 12
+                text: "If your keyboard uses VIA or ByteTech HE (372e), it may only need a preset. For other protocols, copy the detected device summary below and open a Keyboard Support issue."
+            }
+
+            Rectangle {
+                Layout.fillWidth: true
+                implicitHeight: 150
+                radius: 6
+                color: Qt.rgba(0, 0, 0, 0.22)
+                border.color: win.colBorderSoft
+                clip: true
+
+                ScrollView {
+                    anchors.fill: parent
+                    anchors.margins: 8
+                    clip: true
+                    TextEdit {
+                        width: parent.width
+                        readOnly: true
+                        selectByMouse: true
+                        wrapMode: TextEdit.Wrap
+                        color: win.colText
+                        font.family: "monospace"
+                        font.pixelSize: 11
+                        text: requestSupportDialog.buildIssueBody()
+                    }
+                }
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+                Button {
+                    highlighted: true
+                    icon.name: "edit-copy"
+                    text: "Copy hardware info"
+                    onClicked: {
+                        bridge.copyToClipboard(requestSupportDialog.buildIssueBody());
+                        win.showToast("Hardware info copied — paste into a Keyboard Support issue", false);
+                    }
+                }
+                Button {
+                    icon.name: "internet-web-browser"
+                    text: "Open GitHub Issue"
+                    onClicked: {
+                        bridge.copyToClipboard(requestSupportDialog.buildIssueBody());
+                        bridge.openPath("https://github.com/hireri/linux-keyboards/issues/new/choose");
+                    }
+                }
+                Button {
+                    icon.name: "applications-graphics"
+                    icon.color: "transparent"
+                    text: "Open Preset Lab"
+                    onClicked: {
+                        requestSupportDialog.close();
+                        presetLabDialog.openLab();
+                    }
+                }
+            }
+        }
     }
     ColorDialog {
         id: effectPicker

@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Window
 
 // The keyboard rendered from the art textures (base + per-key LUT + blurred lightmap + glow + normal),
 // as one ShaderEffect quad. Mouse hit-testing uses the key rectangles from the art.
@@ -42,7 +43,8 @@ Item {
     signal keyTriggered(int index)
     signal keySelected(int index)
 
-    property real scale: Math.min(width / artW, height / artH)
+    property real maxScale: 1.0 / Math.max(1.0, Screen.devicePixelRatio || 1.0)
+    property real scale: Math.min(maxScale, width / artW, height / artH)
     property real shownW: artW * scale
     property real shownH: artH * scale
 

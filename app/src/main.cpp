@@ -12,6 +12,7 @@
 #include <QUrl>
 
 #include "bridge.h"
+#include "theme_manager.h"
 
 int main(int argc, char **argv) {
     // If qt6ct is configured on the system (e.g. Darkly + Matugen on Hyprland/Sway) and
@@ -20,6 +21,10 @@ int main(int argc, char **argv) {
         QFileInfo::exists(QDir::homePath() + QStringLiteral("/.config/qt6ct/qt6ct.conf"))) {
         qputenv("QT_QPA_PLATFORMTHEME", "qt6ct");
     }
+
+    // Prepare QQC2 style (FluentWinUI3, Universal, org.kde.desktop, etc.) BEFORE QApplication
+    // so platform themes don't lock QQuickStyle prematurely.
+    ThemeManager::prepareStartupStyle(qEnvironmentVariable("G70_THEME"));
 
     // QApplication (not QGuiApplication) is required so QStyle plugins like Darkly load
     // and org.kde.desktop (qqc2-desktop-style) can render Qt Quick Controls with Darkly.
@@ -30,10 +35,9 @@ int main(int argc, char **argv) {
     app.setDesktopFileName(QStringLiteral("org.linuxkeyboards.LinuxKeyboards"));
     app.setWindowIcon(QIcon(QStringLiteral(":/resources/icons/org.linuxkeyboards.LinuxKeyboards.svg")));
 
-    if (qEnvironmentVariableIsEmpty("QT_QUICK_CONTROLS_STYLE")) {
-        QQuickStyle::setStyle(QStringLiteral("org.kde.desktop"));
-        QQuickStyle::setFallbackStyle(QStringLiteral("Fusion"));
-    }
+    // ThemeManager configures QQuickStyle (org.kde.desktop, FluentWinUI3, Universal, etc.),
+    // QStyle, QPalette, and KDE_COLOR_SCHEME_PATH before QML loads.
+    ThemeManager themeManager(qEnvironmentVariable("G70_THEME"));
 
     if (qEnvironmentVariableIsSet("G70_THEME_DEBUG")) {
         const QPalette p = QApplication::palette();
@@ -51,6 +55,7 @@ int main(int argc, char **argv) {
     Bridge bridge;
     QQmlApplicationEngine engine;
     engine.addImageProvider(QStringLiteral("galaxy70"), new LutProvider(&bridge));
+    engine.rootContext()->setContextProperty(QStringLiteral("theme"), &themeManager);
     engine.rootContext()->setContextProperty(QStringLiteral("bridge"), &bridge);
     engine.rootContext()->setContextProperty(QStringLiteral("startupColors"), bridge.colors());
     engine.load(QUrl(QStringLiteral("qrc:/qml/Main.qml")));

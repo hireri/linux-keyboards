@@ -1,0 +1,40 @@
+{
+  "id": "win11-dark",
+  "name": "Windows 11 Dark",
+  "author": "KeyStudio",
+  "description": "Authentic Windows 11 Fluent WinUI 3 dark controls and Mica layered surfaces",
+  "order": 17,
+  "qstyle": "Fusion",
+  "qqcStyle": "FluentWinUI3",
+  "colorScheme": "dark",
+  "colors": {
+    "Window": "#202020",
+    "WindowText": "#ffffff",
+    "Base": "#1c1c1c",
+    "AlternateBase": "#282828",
+    "Button": "#2d2d2d",
+    "ButtonText": "#ffffff",
+    "Text": "#ffffff",
+    "BrightText": "#ffffff",
+    "Highlight": "#60cdff",
+    "HighlightedText": "#000000",
+    "ToolTipBase": "#2c2c2c",
+    "ToolTipText": "#ffffff",
+    "Link": "#99ebff",
+    "Dark": "#141414",
+    "Mid": "#282828",
+    "Light": "#3d3d3d",
+    "DisabledText": "#787878"
+  },
+  "chrome": {
+    "sidebar": "#202020",
+    "stageTop": "#19191b",
+    "stageBot": "#121214",
+    "border": "#3c3c3c",
+    "borderSoft": "#303030",
+    "muted": "#a0a0a0",
+    "radius": 8,
+    "swatchRadius": 15,
+    "classicBevel": false
+  }
+}

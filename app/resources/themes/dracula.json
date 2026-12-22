@@ -1,0 +1,38 @@
+{
+  "id": "dracula",
+  "name": "Dracula",
+  "author": "Dracula Theme",
+  "description": "Dark slate palette with vibrant purple highlights",
+  "order": 40,
+  "qstyle": "Fusion",
+  "colors": {
+    "Window": "#282a36",
+    "WindowText": "#f8f8f2",
+    "Base": "#21222c",
+    "AlternateBase": "#2c2f3d",
+    "Button": "#44475a",
+    "ButtonText": "#f8f8f2",
+    "Text": "#f8f8f2",
+    "BrightText": "#ffffff",
+    "Highlight": "#bd93f9",
+    "HighlightedText": "#191a21",
+    "ToolTipBase": "#21222c",
+    "ToolTipText": "#f8f8f2",
+    "Link": "#8be9fd",
+    "Dark": "#191a21",
+    "Mid": "#343746",
+    "Light": "#6272a4",
+    "DisabledText": "#6272a4"
+  },
+  "chrome": {
+    "sidebar": "#21222c",
+    "stageTop": "#282a36",
+    "stageBot": "#191a21",
+    "border": "#44475a",
+    "borderSoft": "#343746",
+    "muted": "#9aa4c7",
+    "radius": 8,
+    "swatchRadius": 15,
+    "classicBevel": false
+  }
+}

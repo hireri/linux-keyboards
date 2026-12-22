@@ -1,0 +1,38 @@
+{
+  "id": "kuroi",
+  "name": "Kuroi (OLED)",
+  "author": "RPCS3-inspired",
+  "description": "Pitch-black high-contrast OLED theme with crisp electric blue accents",
+  "order": 60,
+  "qstyle": "Fusion",
+  "colors": {
+    "Window": "#09090b",
+    "WindowText": "#f4f4f5",
+    "Base": "#000000",
+    "AlternateBase": "#111114",
+    "Button": "#18181b",
+    "ButtonText": "#f4f4f5",
+    "Text": "#f4f4f5",
+    "BrightText": "#ffffff",
+    "Highlight": "#0a84ff",
+    "HighlightedText": "#ffffff",
+    "ToolTipBase": "#121215",
+    "ToolTipText": "#f4f4f5",
+    "Link": "#409cff",
+    "Dark": "#000000",
+    "Mid": "#18181b",
+    "Light": "#27272a",
+    "DisabledText": "#63636c"
+  },
+  "chrome": {
+    "sidebar": "#0d0d10",
+    "stageTop": "#050507",
+    "stageBot": "#000000",
+    "border": "#27272a",
+    "borderSoft": "#1c1c20",
+    "muted": "#8e8e98",
+    "radius": 6,
+    "swatchRadius": 15,
+    "classicBevel": false
+  }
+}

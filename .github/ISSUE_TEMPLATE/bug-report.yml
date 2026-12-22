@@ -1,0 +1,27 @@
+name: Bug Report
+description: Report a crash, UI issue, or HID communication bug
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Clear description of the bug and steps to reproduce.
+    validations:
+      required: true
+  - type: input
+    id: hardware
+    attributes:
+      label: Keyboard & Transport
+      placeholder: e.g. Epomaker Galaxy 70 (2.4 GHz dongle), AULA HERO 68 HE (USB)
+  - type: input
+    id: env
+    attributes:
+      label: OS / Desktop / Qt Version
+      placeholder: e.g. Arch Linux, KDE Plasma 6 (Wayland), Qt 6.8
+  - type: textarea
+    id: logs
+    attributes:
+      label: Terminal Output / Logs
+      render: shell

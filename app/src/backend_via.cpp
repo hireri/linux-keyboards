@@ -1,4 +1,5 @@
 #include "backend_via.h"
+#include "definition_fetcher.h"
 
 #include <QDir>
 #include <QFile>
@@ -124,8 +125,9 @@ bool ViaBackend::probe() {
     uint16_t foundVid = 0, foundPid = 0;
 
     for (hid_device_info *p = head; p; p = p->next) {
-        // Skip Galaxy 70 (05ac:024f) whose 2.4 GHz dongle also uses FF60:0061
+        // Skip Galaxy 70 (05ac:024f) and ByteTech HE (372e:*) which also use FF60:0061
         if (p->vendor_id == 0x05ac && p->product_id == 0x024f) continue;
+        if (p->vendor_id == 0x372e) continue;
         if (p->usage_page == kViaUsagePage && p->usage == kViaUsage && p->path) {
             foundPath = p->path;
             foundVid = p->vendor_id;
@@ -192,9 +194,19 @@ bool ViaBackend::probe() {
 }
 
 bool ViaBackend::loadViaJson(const std::string &id) {
-    const QString baseDir = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation)
-                          + QStringLiteral("/linux-keyboards/keyboards/") + QString::fromStdString(id);
-    QFile f(baseDir + QStringLiteral("/via.json"));
+    QString jsonPath;
+    const QString localPath = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation)
+                            + QStringLiteral("/linux-keyboards/keyboards/") + QString::fromStdString(id)
+                            + QStringLiteral("/via.json");
+    if (QFileInfo::exists(localPath)) {
+        jsonPath = localPath;
+    } else {
+        // Download once from usevia.app (v3/v2) and cache in ~/.cache/linux-keyboards/via/
+        jsonPath = DefinitionFetcher::fetchViaDefinition(vid_, pid_);
+    }
+    if (jsonPath.isEmpty()) return false;
+
+    QFile f(jsonPath);
     if (!f.open(QIODevice::ReadOnly)) return false;
 
     const QJsonObject root = QJsonDocument::fromJson(f.readAll()).object();
@@ -205,9 +217,34 @@ bool ViaBackend::loadViaJson(const std::string &id) {
     if (matrix.contains(QStringLiteral("rows"))) matrixRows_ = matrix.value(QStringLiteral("rows")).toInt(5);
     if (matrix.contains(QStringLiteral("cols"))) matrixCols_ = matrix.value(QStringLiteral("cols")).toInt(14);
 
-    // Parse KLE keymap array from layouts.keymap
-    const QJsonArray keymap = root.value(QStringLiteral("layouts")).toObject()
-                                  .value(QStringLiteral("keymap")).toArray();
+    const QJsonObject layoutsObj = root.value(QStringLiteral("layouts")).toObject();
+
+    // Format A: pre-parsed usevia.app v3/v2 compiled definitions (layouts.keys[])
+    const QJsonArray preKeys = layoutsObj.value(QStringLiteral("keys")).toArray();
+    if (!preKeys.isEmpty()) {
+        layout_.clear();
+        int slot = 1;
+        for (const QJsonValue &kv : preKeys) {
+            const QJsonObject o = kv.toObject();
+            if (o.value(QStringLiteral("d")).toBool(false)) continue;  // decal
+            const int r = o.value(QStringLiteral("row")).toInt(0);
+            const int c = o.value(QStringLiteral("col")).toInt(0);
+            KeySpec ks;
+            ks.label = std::to_string(r) + "," + std::to_string(c);
+            ks.slot = slot++;
+            ks.row = r;
+            ks.col = c;
+            ks.x = o.value(QStringLiteral("x")).toDouble(0.0);
+            ks.y = o.value(QStringLiteral("y")).toDouble(0.0);
+            ks.w = o.value(QStringLiteral("w")).toDouble(1.0);
+            ks.h = o.value(QStringLiteral("h")).toDouble(1.0);
+            layout_.push_back(std::move(ks));
+        }
+        return !layout_.empty();
+    }
+
+    // Format B: raw VIA KLE keymap array (layouts.keymap[][])
+    const QJsonArray keymap = layoutsObj.value(QStringLiteral("keymap")).toArray();
     if (keymap.isEmpty()) return false;
 
     layout_.clear();

@@ -1,0 +1,40 @@
+{
+  "id": "win10-light",
+  "name": "Windows 10 Light",
+  "author": "KeyStudio",
+  "description": "Authentic Windows 10 UWP light controls with Windows Blue accent",
+  "order": 15,
+  "qstyle": "Fusion",
+  "qqcStyle": "Universal",
+  "colorScheme": "light",
+  "colors": {
+    "Window": "#f2f2f2",
+    "WindowText": "#000000",
+    "Base": "#ffffff",
+    "AlternateBase": "#e6e6e6",
+    "Button": "#cccccc",
+    "ButtonText": "#000000",
+    "Text": "#000000",
+    "BrightText": "#ffffff",
+    "Highlight": "#0078d4",
+    "HighlightedText": "#ffffff",
+    "ToolTipBase": "#ffffff",
+    "ToolTipText": "#000000",
+    "Link": "#0063b1",
+    "Dark": "#b3b3b3",
+    "Mid": "#d6d6d6",
+    "Light": "#ffffff",
+    "DisabledText": "#767676"
+  },
+  "chrome": {
+    "sidebar": "#f2f2f2",
+    "stageTop": "#e6e6e6",
+    "stageBot": "#dcdcdc",
+    "border": "#c2c2c2",
+    "borderSoft": "#d6d6d6",
+    "muted": "#5c5c5c",
+    "radius": 0,
+    "swatchRadius": 0,
+    "classicBevel": false
+  }
+}

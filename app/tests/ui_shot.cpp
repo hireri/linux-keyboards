@@ -15,6 +15,7 @@
 #include <cstdio>
 
 #include "bridge.h"
+#include "theme_manager.h"
 
 static void save(QQuickWindow *w, const char *name) {
     const QImage img = w->grabWindow();
@@ -28,11 +29,9 @@ int main(int argc, char **argv) {
         QFileInfo::exists(QDir::homePath() + QStringLiteral("/.config/qt6ct/qt6ct.conf"))) {
         qputenv("QT_QPA_PLATFORMTHEME", "qt6ct");
     }
+    ThemeManager::prepareStartupStyle(qEnvironmentVariable("G70_THEME"));
     QApplication app(argc, argv);
-    if (qEnvironmentVariableIsEmpty("QT_QUICK_CONTROLS_STYLE")) {
-        QQuickStyle::setStyle(QStringLiteral("org.kde.desktop"));
-        QQuickStyle::setFallbackStyle(QStringLiteral("Fusion"));
-    }
+    ThemeManager themeManager(qEnvironmentVariable("G70_THEME"));
     std::printf("style=%s qqc=%s\n",
                 qPrintable(QApplication::style() ? QApplication::style()->objectName() : QStringLiteral("none")),
                 qPrintable(QQuickStyle::name()));
@@ -40,6 +39,7 @@ int main(int argc, char **argv) {
     Bridge bridge;
     QQmlApplicationEngine engine;
     engine.addImageProvider(QStringLiteral("galaxy70"), new LutProvider(&bridge));
+    engine.rootContext()->setContextProperty(QStringLiteral("theme"), &themeManager);
     engine.rootContext()->setContextProperty(QStringLiteral("bridge"), &bridge);
     engine.rootContext()->setContextProperty(QStringLiteral("startupColors"), bridge.colors());
     engine.load(QUrl(QStringLiteral("qrc:/qml/Main.qml")));

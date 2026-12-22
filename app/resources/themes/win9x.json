@@ -1,0 +1,38 @@
+{
+  "id": "win9x",
+  "name": "Windows 9x",
+  "author": "KeyStudio",
+  "description": "Classic Windows 95/98 silver-grey chrome with 3D bevels and teal desktop stage",
+  "order": 10,
+  "qstyle": "Windows",
+  "colors": {
+    "Window": "#c0c0c0",
+    "WindowText": "#000000",
+    "Base": "#ffffff",
+    "AlternateBase": "#dfdfdf",
+    "Button": "#c0c0c0",
+    "ButtonText": "#000000",
+    "Text": "#000000",
+    "BrightText": "#ffffff",
+    "Highlight": "#000080",
+    "HighlightedText": "#ffffff",
+    "ToolTipBase": "#ffffe1",
+    "ToolTipText": "#000000",
+    "Link": "#0000ff",
+    "Dark": "#808080",
+    "Mid": "#a0a0a0",
+    "Light": "#ffffff",
+    "DisabledText": "#808080"
+  },
+  "chrome": {
+    "sidebar": "#c0c0c0",
+    "stageTop": "#008080",
+    "stageBot": "#006b6b",
+    "border": "#808080",
+    "borderSoft": "#808080",
+    "muted": "#404040",
+    "radius": 0,
+    "swatchRadius": 0,
+    "classicBevel": true
+  }
+}

@@ -25,6 +25,7 @@
 #include <vector>
 
 #include "art_pack.h"
+#include "backend_bytetech_he.h"
 #include "backend_galaxy70.h"
 #include "backend_via.h"
 #include "keyboard_device.h"
@@ -63,6 +64,27 @@ class Bridge : public QObject {
     Q_PROPERTY(int layerCount READ layerCount NOTIFY deviceChanged)
     Q_PROPERTY(bool hasSpecs READ hasSpecs NOTIFY deviceChanged)
 
+    // Hall-Effect & Device / Performance capabilities
+    Q_PROPERTY(bool hasActuation READ hasActuation NOTIFY deviceChanged)
+    Q_PROPERTY(bool hasRapidTrigger READ hasRapidTrigger NOTIFY deviceChanged)
+    Q_PROPERTY(bool hasDeadzone READ hasDeadzone NOTIFY deviceChanged)
+    Q_PROPERTY(bool hasLiveTravel READ hasLiveTravel NOTIFY deviceChanged)
+    Q_PROPERTY(bool hasSocd READ hasSocd NOTIFY deviceChanged)
+    Q_PROPERTY(bool hasPollingRate READ hasPollingRate NOTIFY deviceChanged)
+    Q_PROPERTY(int profileCount READ profileCount NOTIFY deviceChanged)
+    Q_PROPERTY(double minTravelMm READ minTravelMm NOTIFY deviceChanged)
+    Q_PROPERTY(double maxTravelMm READ maxTravelMm NOTIFY deviceChanged)
+    Q_PROPERTY(double travelStepMm READ travelStepMm NOTIFY deviceChanged)
+    Q_PROPERTY(QVariantList pollingRates READ pollingRates NOTIFY deviceChanged)
+    Q_PROPERTY(QVariantList actuationData READ actuationData NOTIFY actuationChanged)
+    Q_PROPERTY(QVariantList liveTravel READ liveTravel NOTIFY liveTravelChanged)
+    Q_PROPERTY(bool liveTravelActive READ liveTravelActive WRITE setLiveTravelActive NOTIFY liveTravelActiveChanged)
+    Q_PROPERTY(QVariantList socdPairs READ socdPairs NOTIFY deviceSettingsChanged)
+    Q_PROPERTY(int pollingRate READ pollingRate NOTIFY deviceSettingsChanged)
+    Q_PROPERTY(int activeProfileSlot READ activeProfileSlot NOTIFY deviceSettingsChanged)
+    Q_PROPERTY(bool winLock READ winLock NOTIFY deviceSettingsChanged)
+    Q_PROPERTY(bool macMode READ macMode NOTIFY deviceSettingsChanged)
+
     // Active art pack (false -> QML renders GenericKeyboard fallback)
     Q_PROPERTY(bool hasArtPack READ hasArtPack NOTIFY deviceChanged)
     Q_PROPERTY(QString artBaseUrl READ artBaseUrl NOTIFY deviceChanged)
@@ -86,6 +108,7 @@ class Bridge : public QObject {
     Q_PROPERTY(bool restoreSession READ restoreSession WRITE setRestoreSession NOTIFY settingsChanged)
     Q_PROPERTY(int batteryPollSeconds READ batteryPollSeconds WRITE setBatteryPollSeconds NOTIFY settingsChanged)
     Q_PROPERTY(QString customPresetsDir READ customPresetsDir WRITE setCustomPresetsDir NOTIFY settingsChanged)
+    Q_PROPERTY(QString presetsRepoUrl READ presetsRepoUrl WRITE setPresetsRepoUrl NOTIFY settingsChanged)
 
 public:
     explicit Bridge(QObject *parent = nullptr);
@@ -112,6 +135,7 @@ public:
     Q_INVOKABLE void openOfflinePreset(const QString &deviceId);
     Q_INVOKABLE void closeOfflineDevice();
     Q_INVOKABLE void reloadPresets();
+    Q_INVOKABLE void fetchOnlineDefinitions(bool forceRefresh = false);
     Q_INVOKABLE void openPresetsFolder() const;
 
     // Preset Lab helpers
@@ -121,6 +145,7 @@ public:
     Q_INVOKABLE QVariantMap parseViaJson(const QString &fileUrlOrPath) const;
     Q_INVOKABLE QVariantList installedPresets() const;
     Q_INVOKABLE void compilePreset(const QVariantMap &spec);
+    Q_INVOKABLE bool removeLocalPresetOverride(const QString &deviceId);
     Q_INVOKABLE QString exportPresetForPr(const QString &deviceId, const QString &destFolderUrlOrPath) const;
     Q_INVOKABLE QString urlToLocalPath(const QString &urlOrPath) const;
 
@@ -152,6 +177,26 @@ public:
     int layerCount() const { return active_ ? active_->layerCount() : 0; }
     bool hasSpecs() const { return active_ != nullptr; }
 
+    bool hasActuation() const { return active_ && info_.caps.hasActuation; }
+    bool hasRapidTrigger() const { return active_ && info_.caps.hasRapidTrigger; }
+    bool hasDeadzone() const { return active_ && info_.caps.hasDeadzone; }
+    bool hasLiveTravel() const { return active_ && info_.caps.hasLiveTravel; }
+    bool hasSocd() const { return active_ && info_.caps.hasSocd; }
+    bool hasPollingRate() const { return active_ && info_.caps.hasPollingRate; }
+    int profileCount() const { return active_ ? info_.caps.profileCount : 0; }
+    double minTravelMm() const { return active_ ? info_.caps.minTravelMm : 0.1; }
+    double maxTravelMm() const { return active_ ? info_.caps.maxTravelMm : 3.4; }
+    double travelStepMm() const { return active_ ? info_.caps.travelStepMm : 0.01; }
+    QVariantList pollingRates() const;
+    QVariantList actuationData() const;
+    QVariantList liveTravel() const { return liveTravel_; }
+    bool liveTravelActive() const { return liveTravelActive_; }
+    QVariantList socdPairs() const;
+    int pollingRate() const { return pollingRate_; }
+    int activeProfileSlot() const { return activeProfileSlot_; }
+    bool winLock() const { return winLock_; }
+    bool macMode() const { return macMode_; }
+
     bool hasArtPack() const { return artPack_.valid; }
     QString artBaseUrl() const { return artPack_.baseUrl; }
     QString artSlotUrl() const { return artPack_.slotUrl; }
@@ -178,6 +223,8 @@ public:
     void setBatteryPollSeconds(int secs);
     QString customPresetsDir() const { return customPresetsDir_; }
     void setCustomPresetsDir(const QString &dir);
+    QString presetsRepoUrl() const { return presetsRepoUrl_; }
+    void setPresetsRepoUrl(const QString &url);
 
     QImage lutImage() const { return lut_; }
     QImage lutPrevImage() const { return lutPrev_; }
@@ -205,6 +252,20 @@ public slots:
     void setEffectPreview(int effect, const QString &hexColor, int speed, int direction, bool colorful);
     void triggerPreviewKey(int index);
 
+    // Hall-Effect Actuation, Rapid Trigger, Deadzone, Live Travel & Device Settings
+    void readActuation();
+    void applyActuation(const QVariantList &keyIndices, double actuationMm, bool rapidTrigger,
+                        double rtPressMm, double rtReleaseMm,
+                        double deadzoneTopMm, double deadzoneBottomMm, bool deadzoneEnabled);
+    void setLiveTravelActive(bool active);
+    void readDeviceSettings();
+    void setPollingRate(int hz);
+    void setActiveProfileSlot(int slot);
+    void setWinLock(bool locked);
+    void setMacMode(bool isMac);
+    void addSocdPair(int keyA, int keyB, int mode);
+    void removeSocdPair(int keyA, int keyB);
+
 signals:
     void deviceChanged();
     void colorsReset(const QStringList &colors);
@@ -225,6 +286,10 @@ signals:
     void presetBuildLog(const QString &line);
     void presetBuildFinished(bool ok, const QString &deviceId, const QString &presetDir, const QString &message);
     void presetsFolderChanged();
+    void actuationChanged();
+    void liveTravelChanged();
+    void liveTravelActiveChanged();
+    void deviceSettingsChanged();
 
 private:
     void activateBackend(g70::KeyboardBackend *backend, bool offline);
@@ -252,6 +317,7 @@ private:
     };
 
     std::unique_ptr<g70::Galaxy70Backend> galaxy70_;
+    std::unique_ptr<g70::ByteTechHeBackend> bytetechHe_;
     std::unique_ptr<g70::ViaBackend> via_;
     g70::KeyboardBackend *active_ = nullptr;
     bool offlinePreview_ = false;
@@ -286,6 +352,7 @@ private:
     bool restoreSession_ = true;
     std::atomic<int> batteryPollSeconds_{15};
     QString customPresetsDir_;
+    QString presetsRepoUrl_;
     QFileSystemWatcher presetsWatcher_;
     QProcess *buildProc_ = nullptr;
     QString buildingDeviceId_;
@@ -303,6 +370,17 @@ private:
     int triggerKeyIdx_ = 40;
     QTimer previewTimer_;
     QElapsedTimer previewClock_;
+
+    // Hall-Effect & Device / Performance state
+    std::vector<g70::KeyActuation> actuation_;
+    std::vector<g70::SocdPair> socdPairs_;
+    QVariantList liveTravel_;
+    bool liveTravelActive_ = false;
+    QTimer liveTravelTimer_;
+    int pollingRate_ = 1000;
+    int activeProfileSlot_ = 0;
+    bool winLock_ = false;
+    bool macMode_ = false;
 
     std::mutex mu_;
     std::condition_variable cv_;

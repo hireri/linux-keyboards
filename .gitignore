@@ -2,9 +2,17 @@ __pycache__/
 *.pyc
 build/
 app/build/
+dist/
+AppDir/
+*.AppImage
+*.tar.gz
 *.png.tmp
 ui-shot-*.png
 !app/screenshots/ui-shot-painted.png
+compile_commands.json
+CMakeUserPresets.json
 .DS_Store
 .cache/
 .scratch/
+.vscode/
+*.user

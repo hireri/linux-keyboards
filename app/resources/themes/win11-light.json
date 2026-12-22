@@ -1,0 +1,40 @@
+{
+  "id": "win11-light",
+  "name": "Windows 11 Light",
+  "author": "KeyStudio",
+  "description": "Authentic Windows 11 Fluent WinUI 3 light controls and soft Mica surfaces",
+  "order": 16,
+  "qstyle": "Fusion",
+  "qqcStyle": "FluentWinUI3",
+  "colorScheme": "light",
+  "colors": {
+    "Window": "#f3f3f3",
+    "WindowText": "#1a1a1a",
+    "Base": "#ffffff",
+    "AlternateBase": "#f9f9f9",
+    "Button": "#fbfbfb",
+    "ButtonText": "#1a1a1a",
+    "Text": "#1a1a1a",
+    "BrightText": "#ffffff",
+    "Highlight": "#0067c0",
+    "HighlightedText": "#ffffff",
+    "ToolTipBase": "#ffffff",
+    "ToolTipText": "#1a1a1a",
+    "Link": "#003e92",
+    "Dark": "#d1d1d1",
+    "Mid": "#e5e5e5",
+    "Light": "#ffffff",
+    "DisabledText": "#8a8a8a"
+  },
+  "chrome": {
+    "sidebar": "#f3f3f3",
+    "stageTop": "#eef1f5",
+    "stageBot": "#e4e8ee",
+    "border": "#d6d6d6",
+    "borderSoft": "#e5e5e5",
+    "muted": "#5c5c5c",
+    "radius": 8,
+    "swatchRadius": 15,
+    "classicBevel": false
+  }
+}

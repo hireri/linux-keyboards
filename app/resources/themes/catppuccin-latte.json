@@ -1,0 +1,38 @@
+{
+  "id": "catppuccin-latte",
+  "name": "Catppuccin Latte",
+  "author": "Catppuccin",
+  "description": "Soothing pastel light theme with mauve accent",
+  "order": 31,
+  "qstyle": "Fusion",
+  "colors": {
+    "Window": "#eff1f5",
+    "WindowText": "#4c4f69",
+    "Base": "#ffffff",
+    "AlternateBase": "#e6e9ef",
+    "Button": "#dce0e8",
+    "ButtonText": "#4c4f69",
+    "Text": "#4c4f69",
+    "BrightText": "#ffffff",
+    "Highlight": "#8839ef",
+    "HighlightedText": "#ffffff",
+    "ToolTipBase": "#ffffff",
+    "ToolTipText": "#4c4f69",
+    "Link": "#1e66f5",
+    "Dark": "#bcc0cc",
+    "Mid": "#ccd0da",
+    "Light": "#ffffff",
+    "DisabledText": "#9ca0b0"
+  },
+  "chrome": {
+    "sidebar": "#e6e9ef",
+    "stageTop": "#eff1f5",
+    "stageBot": "#dce0e8",
+    "border": "#bcc0cc",
+    "borderSoft": "#ccd0da",
+    "muted": "#6c6f85",
+    "radius": 10,
+    "swatchRadius": 15,
+    "classicBevel": false
+  }
+}

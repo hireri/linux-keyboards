@@ -374,6 +374,8 @@ Dialog {
                     Layout.fillWidth: true
                     text: modelData.title
                     icon.name: modelData.icon
+                    icon.color: "transparent"
+                    icon.width: 18; icon.height: 18
                     highlighted: lab.stepIndex === index
                     Accessible.name: modelData.title
                     onClicked: {
@@ -451,6 +453,7 @@ Dialog {
                             }
                             Button {
                                 icon.name: "folder-open"
+                                icon.color: "transparent"
                                 text: "Open folder"
                                 onClicked: bridge.openPresetsFolder()
                             }
@@ -516,16 +519,36 @@ Dialog {
                                             Label {
                                                 text: modelData.id + "  ·  " + modelData.backend
                                                     + (modelData.keys > 0 ? ("  ·  " + modelData.keys + " keys") : "")
+                                                    + (modelData.overridesRepo ? "  ·  local override"
+                                                       : (modelData.isLocalOverride ? "  ·  local" : "  ·  presets repo"))
                                                 font.family: "monospace"
                                                 font.pixelSize: 11
-                                                color: lab.colMuted
+                                                color: modelData.isLocalOverride ? lab.colAccent : lab.colMuted
                                                 Layout.fillWidth: true
                                                 elide: Text.ElideRight
                                             }
                                         }
 
+                                        ToolButton {
+                                            visible: !!modelData.isLocalOverride
+                                            icon.name: modelData.overridesRepo ? "edit-undo" : "edit-delete"
+                                            ToolTip.visible: hovered
+                                            ToolTip.text: modelData.overridesRepo
+                                                ? "Remove local override (revert to presets repo)"
+                                                : "Delete local preset"
+                                            onClicked: {
+                                                if (bridge.removeLocalPresetOverride(modelData.id)) {
+                                                    lab.presetsList = bridge.installedPresets();
+                                                    lab.toastRequested(modelData.overridesRepo
+                                                        ? ("Reverted " + modelData.name + " to presets repo")
+                                                        : ("Removed local preset " + modelData.name), false);
+                                                }
+                                            }
+                                        }
+
                                         Button {
                                             icon.name: "view-preview"
+                                            icon.color: "transparent"
                                             text: "Preview"
                                             Accessible.name: "Preview " + modelData.name
                                             onClicked: {
@@ -536,6 +559,7 @@ Dialog {
 
                                         Button {
                                             icon.name: "document-edit"
+                                            icon.color: "transparent"
                                             text: "Edit"
                                             Accessible.name: "Edit " + modelData.name
                                             onClicked: lab.loadPresetForEditing(modelData)
@@ -574,6 +598,7 @@ Dialog {
                             Button {
                                 visible: bridge.hasDevice
                                 icon.name: "input-keyboard"
+                                icon.color: "transparent"
                                 text: "Use connected board"
                                 onClicked: lab.prefillFromActiveDevice()
                             }
@@ -586,9 +611,17 @@ Dialog {
                             Label { text: "Backend"; color: lab.colMuted; Layout.preferredWidth: 100 }
                             ComboBox {
                                 Layout.fillWidth: true
-                                model: ["QMK / VIA (standard via.json)", "Galaxy 70 (Sonix RGB)"]
-                                currentIndex: lab.backendKind === "galaxy70" ? 1 : 0
-                                onActivated: (idx) => lab.backendKind = (idx === 1 ? "galaxy70" : "via")
+                                model: [
+                                    "QMK / VIA (standard via.json)",
+                                    "ByteTech / AULA Hall-Effect (bytetech_he)",
+                                    "Galaxy 70 (Sonix RGB)"
+                                ]
+                                currentIndex: lab.backendKind === "bytetech_he" ? 1
+                                            : (lab.backendKind === "galaxy70" ? 2 : 0)
+                                onActivated: (idx) => {
+                                    lab.backendKind = (idx === 1 ? "bytetech_he"
+                                                     : (idx === 2 ? "galaxy70" : "via"));
+                                }
                             }
                         }
 
@@ -607,6 +640,7 @@ Dialog {
                             Button {
                                 highlighted: !lab.viaJsonPath
                                 icon.name: "document-open"
+                                icon.color: "transparent"
                                 text: lab.viaJsonPath ? "Change…" : "Import via.json…"
                                 onClicked: viaFileDialog.open()
                             }
@@ -637,7 +671,8 @@ Dialog {
                                         lab.vendorId = "0x" + vp[0];
                                         lab.productId = "0x" + vp[1];
                                     }
-                                    lab.backendKind = (d.usage.indexOf("0xFF60") >= 0) ? "via" : "galaxy70";
+                                    lab.backendKind = (vp.length === 2 && vp[0].toLowerCase() === "372e") ? "bytetech_he"
+                                                    : (d.usage.indexOf("0xFF60") >= 0) ? "via" : "galaxy70";
                                 }
                             }
                         }
@@ -880,6 +915,7 @@ Dialog {
                             Button {
                                 highlighted: true
                                 icon.name: "folder-open"
+                                icon.color: "transparent"
                                 text: "Auto-fill from folder…"
                                 onClicked: sourceFolderDialog.open()
                             }
@@ -950,6 +986,7 @@ Dialog {
                                         ToolButton {
                                             visible: !modelData.req && modelData.path.length > 0
                                             icon.name: "edit-clear"
+                                            icon.color: "transparent"
                                             ToolTip.visible: hovered
                                             ToolTip.text: "Clear optional layer (use auto-generated)"
                                             Accessible.name: "Clear " + modelData.label
@@ -961,6 +998,7 @@ Dialog {
 
                                         Button {
                                             icon.name: "document-open"
+                                            icon.color: "transparent"
                                             text: "Browse…"
                                             Accessible.name: "Browse for " + modelData.label
                                             onClicked: {
@@ -1014,6 +1052,7 @@ Dialog {
                             Button {
                                 highlighted: true
                                 icon.name: "system-run"
+                                icon.color: "transparent"
                                 enabled: !lab.building && lab.computedId.length > 0 && lab.requiredLayersReady
                                 text: lab.building ? "Compiling…" : "Compile & Install"
                                 onClicked: lab.startCompile()
@@ -1106,7 +1145,14 @@ Dialog {
                         Rectangle { Layout.fillWidth: true; height: 1; color: lab.colBorderSoft }
 
                         // Test & Contribute (PR) shortcuts
-                        Label { text: "Test & Contribute"; font.bold: true; font.pixelSize: 13 }
+                        Label { text: "Local Override & Contribute (PR)"; font.bold: true; font.pixelSize: 13 }
+                        Label {
+                            Layout.fillWidth: true
+                            wrapMode: Text.WordWrap
+                            font.pixelSize: 11
+                            color: lab.colMuted
+                            text: "Compiling installs a local override in your user presets folder — you can keep it private, or export a clean PR bundle to contribute it to linux-keyboard-presets."
+                        }
 
                         Flow {
                             Layout.fillWidth: true
@@ -1115,6 +1161,7 @@ Dialog {
                             Button {
                                 highlighted: lab.buildOk
                                 icon.name: "view-preview"
+                                icon.color: "transparent"
                                 enabled: lab.buildOk && lab.builtDeviceId.length > 0
                                 text: "Preview on stage"
                                 onClicked: {
@@ -1124,12 +1171,14 @@ Dialog {
                             }
                             Button {
                                 icon.name: "folder-open"
+                                icon.color: "transparent"
                                 enabled: lab.builtPresetDir.length > 0
                                 text: "Open preset folder"
                                 onClicked: bridge.openPath(lab.builtPresetDir)
                             }
                             Button {
                                 icon.name: "document-export"
+                                icon.color: "transparent"
                                 enabled: lab.buildOk
                                 text: "Export clean PR bundle…"
                                 onClicked: exportPrDialog.open()
@@ -1139,6 +1188,11 @@ Dialog {
                                 enabled: lab.computedId.length > 0
                                 text: "Copy PR description"
                                 onClicked: lab.copyPrTemplate()
+                            }
+                            Button {
+                                icon.name: "internet-web-browser"
+                                text: "Open PR on GitHub"
+                                onClicked: bridge.openPath("https://github.com/hireri/linux-keyboard-presets/pulls")
                             }
                         }
                     }

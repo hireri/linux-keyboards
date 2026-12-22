@@ -1,4 +1,5 @@
 #include "backend_galaxy70.h"
+#include "preset_loader.h"
 
 #include <QFile>
 #include <QJsonDocument>
@@ -9,8 +10,13 @@
 namespace g70 {
 
 Galaxy70Backend::Galaxy70Backend() {
-    for (const auto &k : g70::layout()) {
-        layout_.push_back({k.label, k.slot, 0, 0, k.x, k.y, k.w, 1.0});
+    BoardPreset preset;
+    if (PresetLoader::loadById("05ac_024f", preset) && !preset.layout.empty()) {
+        layout_ = std::move(preset.layout);
+    } else {
+        for (const auto &k : g70::layout()) {
+            layout_.push_back({k.label, k.slot, 0, 0, k.x, k.y, k.w, 1.0});
+        }
     }
     auto previewForGalaxy70 = [](int id) -> PreviewKind {
         // Only Off and Solid match 1:1 on screen; proprietary firmware modes

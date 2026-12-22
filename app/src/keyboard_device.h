@@ -19,6 +19,23 @@ struct KeySpec {
     double y = 0.0;
     double w = 1.0;
     double h = 1.0;
+    int hwPos = 0;      // Hardware physical key position (for HE / ByteTech / OEM protocols)
+};
+
+struct KeyActuation {
+    double actuationMm = 2.0;
+    bool rapidTrigger = false;
+    double rtPressMm = 0.30;
+    double rtReleaseMm = 0.30;
+    double deadzoneTopMm = 0.10;
+    double deadzoneBottomMm = 0.10;
+    bool deadzoneEnabled = true;
+};
+
+struct SocdPair {
+    int keyA = -1;      // Layout index of key A
+    int keyB = -1;      // Layout index of key B
+    int mode = 1;       // 0 = Neutral, 1 = Last Input Priority, 2 = Key A Priority, 3 = Key B Priority
 };
 
 enum class PreviewKind {
@@ -67,6 +84,19 @@ struct Capabilities {
     bool hasBattery = false;
     int maxBrightness = 5;
     int maxSpeed = 5;
+
+    // Hall-Effect / Analog & Performance capabilities
+    bool hasActuation = false;
+    bool hasRapidTrigger = false;
+    bool hasDeadzone = false;
+    bool hasLiveTravel = false;
+    bool hasSocd = false;
+    bool hasPollingRate = false;
+    int profileCount = 0;
+    double minTravelMm = 0.1;
+    double maxTravelMm = 3.4;
+    double travelStepMm = 0.01;
+    std::vector<int> pollingRates;
 };
 
 struct DeviceInfo {
@@ -117,6 +147,33 @@ public:
     virtual void setKeycode(int layer, int row, int col, uint16_t keycode) {
         (void)layer; (void)row; (void)col; (void)keycode;
     }
+
+    // Hall-Effect Actuation, Rapid Trigger & Deadzone (indexed 1:1 with layout())
+    virtual std::vector<KeyActuation> readActuationAll() { return {}; }
+    virtual void applyActuation(const std::vector<int> &keyIndices, const KeyActuation &cfg) {
+        (void)keyIndices; (void)cfg;
+    }
+
+    // Live Hall travel polling (returns travel in mm aligned 1:1 with layout())
+    virtual std::vector<double> pollLiveTravel() { return {}; }
+    virtual void stopLiveTravel() {}
+
+    // SOCD / Snap Tap pairs
+    virtual std::vector<SocdPair> readSocdPairs() { return {}; }
+    virtual void setSocdPair(int keyA, int keyB, int mode) {
+        (void)keyA; (void)keyB; (void)mode;
+    }
+    virtual void removeSocdKey(int keyIndex) { (void)keyIndex; }
+
+    // Device / Performance settings
+    virtual int readPollingRate() { return 0; }
+    virtual void setPollingRate(int hz) { (void)hz; }
+    virtual int readActiveProfile() { return 0; }
+    virtual void setActiveProfile(int slot) { (void)slot; }
+    virtual bool readWinLock() { return false; }
+    virtual void setWinLock(bool locked) { (void)locked; }
+    virtual bool readMacMode() { return false; }
+    virtual void setMacMode(bool isMac) { (void)isMac; }
 };
 
 }  // namespace g70

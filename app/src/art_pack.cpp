@@ -1,4 +1,5 @@
 #include "art_pack.h"
+#include "definition_fetcher.h"
 
 #include <QCoreApplication>
 #include <QDir>
@@ -139,6 +140,11 @@ ArtPack ArtPack::resolve(const std::string &deviceId, bool forceGeneric, const Q
     };
     for (const QString &cand : devCandidates) {
         if (tryLoadFromDir(cand, genericOnly, pack)) return pack;
+    }
+
+    // 3. Downloaded runtime cache: ~/.cache/linux-keyboards/presets/<vid>_<pid>/
+    if (tryLoadFromDir(DefinitionFetcher::cachedPresetsDir() + QLatin1Char('/') + id, genericOnly, pack)) {
+        return pack;
     }
 
     return pack;

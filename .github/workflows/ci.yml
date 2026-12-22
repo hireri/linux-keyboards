@@ -1,0 +1,31 @@
+name: CI Build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build-linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Qt 6 & hidapi dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build pkg-config \
+            qt6-base-dev qt6-declarative-dev qt6-shadertools-dev \
+            libqt6svg6-dev qml6-module-qtquick qml6-module-qtquick-controls \
+            qml6-module-qtquick-layouts qml6-module-qtquick-dialogs \
+            libhidapi-dev
+
+      - name: Configure
+        run: |
+          cmake -S app -B app/build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DLINUX_KEYBOARDS_BUILD_TESTS=ON
+
+      - name: Build
+        run: cmake --build app/build -j"$(nproc)"

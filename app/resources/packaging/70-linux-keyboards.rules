@@ -9,5 +9,8 @@ SUBSYSTEM=="hidraw", ATTRS{idVendor}=="05ac", ATTRS{idProduct}=="024f", MODE="06
 # Akko QMK/VIA keyboards
 SUBSYSTEM=="hidraw", ATTRS{idVendor}=="fffe", ATTRS{idProduct}=="000c", MODE="0660", TAG+="uaccess"
 
+# BY Tech / AULA Hall-Effect keyboards (HERO 68 HE, HERO 84 HE, etc.)
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="372e", MODE="0660", TAG+="uaccess"
+
 # Generic QMK/VIA keyboards (same rule used by VIA / Vial on Linux)
 KERNEL=="hidraw*", SUBSYSTEM=="hidraw", MODE="0660", TAG+="uaccess"

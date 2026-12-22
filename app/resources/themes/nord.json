@@ -1,0 +1,38 @@
+{
+  "id": "nord",
+  "name": "Nord",
+  "author": "Arctic Ice Studio",
+  "description": "Arctic, north-bluish dark theme with frost accents",
+  "order": 50,
+  "qstyle": "Fusion",
+  "colors": {
+    "Window": "#2e3440",
+    "WindowText": "#eceff4",
+    "Base": "#242933",
+    "AlternateBase": "#353c4a",
+    "Button": "#3b4252",
+    "ButtonText": "#eceff4",
+    "Text": "#eceff4",
+    "BrightText": "#ffffff",
+    "Highlight": "#88c0d0",
+    "HighlightedText": "#2e3440",
+    "ToolTipBase": "#242933",
+    "ToolTipText": "#eceff4",
+    "Link": "#81a1c1",
+    "Dark": "#1f242d",
+    "Mid": "#3b4252",
+    "Light": "#4c566a",
+    "DisabledText": "#7b88a1"
+  },
+  "chrome": {
+    "sidebar": "#272c36",
+    "stageTop": "#2e3440",
+    "stageBot": "#20242d",
+    "border": "#4c566a",
+    "borderSoft": "#3b4252",
+    "muted": "#a5b1c2",
+    "radius": 8,
+    "swatchRadius": 15,
+    "classicBevel": false
+  }
+}
