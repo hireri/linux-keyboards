@@ -32,7 +32,7 @@ struct BoardPreset {
 
 class PresetLoader {
 public:
-    // Scans installed presets dir + sibling development repo and returns all presets matching `backend`.
+    // Scans installed presets dir + legacy cache dir and returns all presets matching `backend`.
     static std::vector<BoardPreset> loadForBackend(const std::string &backend,
                                                    const QString &customDir = QString());
 

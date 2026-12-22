@@ -352,8 +352,109 @@ jobs:
           name: dist-appimage
           path: dist/out/*
 
+  build-windows:
+    needs: meta
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository (SHA-256 safe)
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git clone --depth=1 "https://x-access-token:$env:GH_TOKEN@github.com/$env:GITHUB_REPOSITORY.git" .
+          git fetch --depth=1 origin "$env:GITHUB_SHA"
+          git checkout "$env:GITHUB_SHA"
+
+      - name: Install Qt 6.8 (MSVC)
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: "6.8.3"
+          host: "windows"
+          target: "desktop"
+          arch: "win64_msvc2022_64"
+          modules: "qtshadertools"
+
+      - name: Install hidapi via vcpkg
+        shell: pwsh
+        run: |
+          & "$env:VCPKG_INSTALLATION_ROOT/vcpkg.exe" install hidapi:x64-windows
+
+      - name: Configure, build, and bundle portable zip
+        shell: pwsh
+        env:
+          TAG: ${{ needs.meta.outputs.tag }}
+        run: |
+          cmake -S app -B app/build -G "Visual Studio 17 2022" -A x64 `
+            -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" `
+            -DCMAKE_PREFIX_PATH="$env:Qt6_DIR"
+          cmake --build app/build --config Release --parallel
+
+          $pkg = "linux-keyboards-$env:TAG-windows-x86_64"
+          $stage = "dist/$pkg"
+          New-Item -ItemType Directory -Force -Path $stage, dist/out | Out-Null
+          Copy-Item "app/build/Release/linux-keyboards.exe" "$stage/" -Force
+          Copy-Item "$env:VCPKG_INSTALLATION_ROOT/installed/x64-windows/bin/hidapi.dll" "$stage/" -Force
+          if (Test-Path LICENSE) { Copy-Item LICENSE "$stage/" -Force }
+          if (Test-Path README.md) { Copy-Item README.md "$stage/" -Force }
+
+          $windeployqt = Join-Path (Join-Path $env:Qt6_DIR "bin") "windeployqt.exe"
+          & $windeployqt --release --no-translations --compiler-runtime --qmldir app/qml "$stage/linux-keyboards.exe"
+
+          Compress-Archive -Path $stage -DestinationPath "dist/out/$pkg.zip" -Force
+          Get-ChildItem dist/out
+
+      - name: Upload Windows portable zip
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-windows
+          path: dist/out/*
+
+  build-macos:
+    needs: meta
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository (SHA-256 safe)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git clone --depth=1 "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" .
+          git fetch --depth=1 origin "${GITHUB_SHA}"
+          git checkout "${GITHUB_SHA}"
+
+      - name: Install hidapi
+        run: brew install cmake ninja pkg-config hidapi
+
+      - name: Install Qt 6.8 (macOS)
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: "6.8.3"
+          host: "mac"
+          target: "desktop"
+          arch: "clang_64"
+          modules: "qtshadertools"
+
+      - name: Configure, build, and bundle macOS app
+        env:
+          TAG: ${{ needs.meta.outputs.tag }}
+        run: |
+          cmake -S app -B app/build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_PREFIX_PATH="${Qt6_DIR}"
+          cmake --build app/build -j"$(sysctl -n hw.ncpu)"
+
+          mkdir -p dist/out
+          "${Qt6_DIR}/bin/macdeployqt" app/build/linux-keyboards.app -qmldir=app/qml
+          ditto -c -k --sequesterRsrc --keepParent app/build/linux-keyboards.app "dist/out/linux-keyboards-${TAG}-macos-arm64.zip"
+          ls -lh dist/out/
+
+      - name: Upload macOS app bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-macos
+          path: dist/out/*
+
   publish:
-    needs: [meta, build-deb, build-rpm, build-arch, build-appimage]
+    needs: [meta, build-deb, build-rpm, build-arch, build-appimage, build-windows, build-macos]
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout repository (for rolling tag updates)
@@ -374,7 +475,7 @@ jobs:
       - name: Assemble release directories
         run: |
           mkdir -p dist/out dist/arch-repo
-          for d in dist/all/dist-deb dist/all/dist-rpm dist/all/dist-arch dist/all/dist-appimage; do
+          for d in dist/all/dist-deb dist/all/dist-rpm dist/all/dist-arch dist/all/dist-appimage dist/all/dist-windows dist/all/dist-macos; do
             [ -d "$d" ] && cp -a "$d"/* dist/out/ || true
           done
           [ -d dist/all/dist-arch-repo ] && cp -a dist/all/dist-arch-repo/* dist/arch-repo/ || true

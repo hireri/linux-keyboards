@@ -73,9 +73,15 @@ private:
     QString presetDir_;
     QStringList presetsRoots_;
 
+#ifdef _WIN32
+    void *procHandle_ = nullptr;
+    void *writeHandle_ = nullptr;
+    void *readHandle_ = nullptr;
+#else
     int pid_ = -1;
     int writeFd_ = -1;
     int readFd_ = -1;
+#endif
     std::string readBuf_;
     int nextId_ = 1;
     mutable std::mutex rpcMu_;

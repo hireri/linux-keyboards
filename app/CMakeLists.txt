@@ -34,11 +34,27 @@ set(BACKEND_SOURCES
     src/backend_process.h src/backend_process.cpp
     src/backend_via.h src/backend_via.cpp
     src/art_pack.h src/art_pack.cpp
+    src/profile_store.h src/profile_store.cpp
+    src/effect_preview.h src/effect_preview.cpp
+    src/preset_lab.h src/preset_lab.cpp
 )
 set(CORE_SOURCES src/main.cpp ${BACKEND_SOURCES})
 
 # files that go into the binary: QML, data, art textures
-set(APP_QML qml/Main.qml qml/ArtKeyboard.qml qml/GenericKeyboard.qml qml/PresetLabDialog.qml)
+set(APP_QML
+    qml/Main.qml
+    qml/ArtKeyboard.qml
+    qml/GenericKeyboard.qml
+    qml/PresetLabDialog.qml
+    qml/dialogs/SaveProfileDialog.qml
+    qml/dialogs/SpecsDialog.qml
+    qml/dialogs/SettingsDialog.qml
+    qml/dialogs/DriverInstallDialog.qml
+    qml/dialogs/RequestSupportDialog.qml
+    qml/tabs/ActuationTab.qml
+    qml/tabs/DeviceTab.qml
+    qml/tabs/KeymapTab.qml
+)
 set(APP_DATA
     resources/icons/org.linuxkeyboards.LinuxKeyboards.svg
     resources/build_art.py
@@ -68,6 +84,11 @@ function(lk_add_resources target)
 endfunction()
 
 qt_add_executable(linux-keyboards ${CORE_SOURCES})
+if(WIN32)
+    set_target_properties(linux-keyboards PROPERTIES WIN32_EXECUTABLE TRUE)
+elseif(APPLE)
+    set_target_properties(linux-keyboards PROPERTIES MACOSX_BUNDLE TRUE)
+endif()
 target_link_libraries(linux-keyboards PRIVATE
     Qt6::Quick Qt6::QuickControls2 Qt6::Widgets Qt6::Gui Qt6::Qml Qt6::Svg Qt6::Network
     ${LK_HIDAPI_TARGET}

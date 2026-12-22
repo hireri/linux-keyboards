@@ -1,7 +1,9 @@
 #include "bridge.h"
 #include "definition_fetcher.h"
+#include "device_discovery.h"
 #include "hid_lock.h"
 #include "preset_loader.h"
+#include "profile_store.h"
 
 #include <QClipboard>
 #include <QColor>
@@ -35,30 +37,6 @@ void onMain(Bridge *self, Fn fn) {
 
 inline double clamp01(double v) { return std::clamp(v, 0.0, 1.0); }
 
-inline QColor hsvColor(double h, double s, double v) {
-    h = std::fmod(h, 1.0);
-    if (h < 0.0) h += 1.0;
-    return QColor::fromHsvF(float(h), float(clamp01(s)), float(clamp01(v)));
-}
-
-inline QColor scaleColor(const g70::Rgb &c, double k) {
-    k = clamp01(k);
-    return QColor(int(std::round(c.r * k)), int(std::round(c.g * k)), int(std::round(c.b * k)));
-}
-
-inline double hash01(int i) {
-    uint32_t x = uint32_t(i) * 2654435761u;
-    x ^= x >> 13;
-    x *= 1274126177u;
-    return double(x & 0xFFFFu) / 65535.0;
-}
-
-QString configRoot() {
-    const QString dir = QStandardPaths::writableLocation(QStandardPaths::AppConfigLocation);
-    QDir().mkpath(dir);
-    return dir;
-}
-
 QString deviceIdHex(uint16_t vid, uint16_t pid) {
     return QStringLiteral("%1_%2")
         .arg(vid, 4, 16, QLatin1Char('0'))
@@ -89,28 +67,6 @@ QStringList keycodeLabels(const std::vector<uint16_t> &codes) {
         labels << QString::fromStdString(g70::ViaBackend::keycodeLabel(kc));
     }
     return labels;
-}
-
-QProcessEnvironment sanitizedBuildEnvironment() {
-    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
-    const QString appImageDir = env.value(QStringLiteral("APPDIR"));
-    if (appImageDir.isEmpty()) return env;
-
-    const QString ld = env.value(QStringLiteral("LD_LIBRARY_PATH"));
-    if (!ld.isEmpty()) {
-        QStringList kept;
-        for (const QString &p : ld.split(QLatin1Char(':'), Qt::SkipEmptyParts)) {
-            if (!p.startsWith(appImageDir)) kept << p;
-        }
-        if (kept.isEmpty()) env.remove(QStringLiteral("LD_LIBRARY_PATH"));
-        else env.insert(QStringLiteral("LD_LIBRARY_PATH"), kept.join(QLatin1Char(':')));
-    }
-    env.remove(QStringLiteral("QT_PLUGIN_PATH"));
-    env.remove(QStringLiteral("QML2_IMPORT_PATH"));
-    env.remove(QStringLiteral("QML_IMPORT_PATH"));
-    env.remove(QStringLiteral("PYTHONHOME"));
-    env.remove(QStringLiteral("PYTHONPATH"));
-    return env;
 }
 
 }  // namespace
@@ -168,6 +124,12 @@ Bridge::Bridge(QObject *parent)
     connect(&presetsWatcher_, &QFileSystemWatcher::directoryChanged, this, [this] {
         emit presetsFolderChanged();
     });
+    connect(&presetLab_, &g70::PresetLabService::buildLog, this, &Bridge::presetBuildLog);
+    connect(&presetLab_, &g70::PresetLabService::buildFinished, this,
+            [this](bool ok, const QString &devId, const QString &presetDir, const QString &msg) {
+                if (ok) reloadPresets();
+                emit presetBuildFinished(ok, devId, presetDir, msg);
+            });
     themeSyncDebounce_.setSingleShot(true);
     themeSyncDebounce_.setInterval(450);
     connect(&themeSyncDebounce_, &QTimer::timeout, this, &Bridge::onSystemThemeFilesChanged);
@@ -762,7 +724,7 @@ void Bridge::activateBackend(g70::KeyboardBackend *backend, bool offline) {
     lightmapPrev_ = lightmap_;
     previewLut_ = QImage(g70::kSlots, 1, QImage::Format_RGBA8888);
     previewLut_.fill(Qt::black);
-    previewLightmap_ = buildLightmap(previewLut_);
+    previewLightmap_ = g70::buildBlurredLightmap(previewLut_, keySlots_, keyRects_);
     previewColors_ = QStringList(int(L.size()), QStringLiteral("#000000"));
 
     emit deviceChanged();
@@ -930,7 +892,7 @@ void Bridge::openOfflinePreset(const QString &deviceId) {
     lightmapPrev_ = lightmap_;
     previewLut_ = QImage(g70::kSlots, 1, QImage::Format_RGBA8888);
     previewLut_.fill(Qt::black);
-    previewLightmap_ = buildLightmap(previewLut_);
+    previewLightmap_ = g70::buildBlurredLightmap(previewLut_, keySlots_, keyRects_);
     previewColors_ = QStringList(int(keySlots_.size()), QStringLiteral("#000000"));
 
     emit deviceChanged();
@@ -950,11 +912,7 @@ void Bridge::closeOfflineDevice() {
 
 // --------------------------------------------------------------------------- Preset Lab helpers
 QString Bridge::urlToLocalPath(const QString &urlOrPath) const {
-    const QString s = urlOrPath.trimmed();
-    if (s.startsWith(QStringLiteral("file://"))) {
-        return QUrl(s).toLocalFile();
-    }
-    return s;
+    return g70::PresetLabService::urlToLocalPath(urlOrPath);
 }
 
 void Bridge::copyToClipboard(const QString &text) const {
@@ -973,210 +931,19 @@ void Bridge::openPath(const QString &pathOrUrl) const {
 }
 
 QVariantMap Bridge::scanSourceFolder(const QString &folderUrlOrPath) const {
-    QVariantMap found;
-    const QString dirPath = urlToLocalPath(folderUrlOrPath);
-    QDir dir(dirPath);
-    if (!dir.exists()) return found;
-
-    auto findFirst = [&](const QStringList &candidates) -> QString {
-        for (const QString &c : candidates) {
-            if (dir.exists(c)) return dir.filePath(c);
-            QDir sub(dir.filePath(QStringLiteral("source")));
-            if (sub.exists(c)) return sub.filePath(c);
-        }
-        return {};
-    };
-
-    const QString base = findFirst({QStringLiteral("base.png"), QStringLiteral("art_base.png")});
-    const QString keys = findFirst({QStringLiteral("keys.png")});
-    const QString idmap = findFirst({QStringLiteral("idmap.png")});
-    const QString glow = findFirst({QStringLiteral("glow.png")});
-    const QString normal = findFirst({QStringLiteral("normal.png")});
-    const QString mask = findFirst({QStringLiteral("mask.png"), QStringLiteral("mask.jpeg"), QStringLiteral("mask.jpg")});
-    const QString via = findFirst({QStringLiteral("via.json")});
-
-    if (!base.isEmpty()) found[QStringLiteral("base")] = base;
-    if (!keys.isEmpty()) found[QStringLiteral("keys")] = keys;
-    if (!idmap.isEmpty()) found[QStringLiteral("idmap")] = idmap;
-    if (!glow.isEmpty()) found[QStringLiteral("glow")] = glow;
-    if (!normal.isEmpty()) found[QStringLiteral("normal")] = normal;
-    if (!mask.isEmpty()) found[QStringLiteral("mask")] = mask;
-    if (!via.isEmpty()) found[QStringLiteral("viaJson")] = via;
-
-    if (dir.exists(QStringLiteral("manifest.json"))) {
-        QFile mf(dir.filePath(QStringLiteral("manifest.json")));
-        if (mf.open(QIODevice::ReadOnly)) {
-            found[QStringLiteral("manifest")] = QJsonDocument::fromJson(mf.readAll()).object().toVariantMap();
-        }
-    }
-    return found;
+    return g70::PresetLabService::scanSourceFolder(folderUrlOrPath);
 }
 
 QVariantMap Bridge::parseViaJson(const QString &fileUrlOrPath) const {
-    QVariantMap out;
-    const QString path = urlToLocalPath(fileUrlOrPath);
-    QFile f(path);
-    if (!f.open(QIODevice::ReadOnly)) return out;
-
-    const QJsonObject root = QJsonDocument::fromJson(f.readAll()).object();
-    if (root.isEmpty()) return out;
-
-    out[QStringLiteral("valid")] = true;
-    if (root.contains(QStringLiteral("name")))
-        out[QStringLiteral("name")] = root.value(QStringLiteral("name")).toString().trimmed();
-    if (root.contains(QStringLiteral("vendorId")))
-        out[QStringLiteral("vendorId")] = root.value(QStringLiteral("vendorId")).toString().trimmed();
-    if (root.contains(QStringLiteral("productId")))
-        out[QStringLiteral("productId")] = root.value(QStringLiteral("productId")).toString().trimmed();
-
-    int visualRows = 0;
-    int keyCount = 0;
-    bool hasEncoder = false;
-    const QJsonArray keymap = root.value(QStringLiteral("layouts")).toObject()
-                                  .value(QStringLiteral("keymap")).toArray();
-    for (const QJsonValue &rowVal : keymap) {
-        if (!rowVal.isArray()) continue;
-        int rowKeys = 0;
-        for (const QJsonValue &item : rowVal.toArray()) {
-            if (!item.isString()) continue;
-            const QString s = item.toString().trimmed();
-            // Encoders in VIA KLE are marked "e0", "e1", etc.
-            if (s.startsWith(QLatin1Char('e')) && s.size() >= 2 && s[1].isDigit()) {
-                hasEncoder = true;
-                continue;
-            }
-            // Skip alternate layout options (e.g. "0,0\n\n\n0,1" where option != 0)
-            const QStringList lines = s.split(QLatin1Char('\n'));
-            if (lines.size() >= 4) {
-                const QString opt = lines[3].trimmed();
-                const QStringList parts = opt.split(QLatin1Char(','));
-                if (parts.size() == 2 && parts[1].toInt() > 0) continue;
-            }
-            ++rowKeys;
-        }
-        if (rowKeys > 0) {
-            ++visualRows;
-            keyCount += rowKeys;
-        }
-    }
-
-    const int matrixRows = root.value(QStringLiteral("matrix")).toObject().value(QStringLiteral("rows")).toInt(0);
-    if (visualRows > 0) out[QStringLiteral("rows")] = visualRows;
-    else if (matrixRows > 0) out[QStringLiteral("rows")] = matrixRows;
-
-    if (keyCount > 0) {
-        QString sizeHint;
-        if (keyCount <= 52) sizeHint = QStringLiteral("40%");
-        else if (keyCount <= 64) sizeHint = QStringLiteral("60%");
-        else if (keyCount <= 72) sizeHint = QStringLiteral("65%");
-        else if (keyCount <= 86) sizeHint = QStringLiteral("75%");
-        else if (keyCount <= 92) sizeHint = QStringLiteral("TKL");
-        else sizeHint = QStringLiteral("Full-size");
-        out[QStringLiteral("keyCount")] = keyCount;
-        out[QStringLiteral("layoutHint")] = QStringLiteral("%1 (%2 keys)").arg(sizeHint).arg(keyCount);
-    }
-    out[QStringLiteral("hasEncoder")] = hasEncoder;
-    return out;
+    return g70::PresetLabService::parseViaJson(fileUrlOrPath);
 }
 
 QVariantList Bridge::installedPresets() const {
-    QVariantList list;
-    QSet<QString> seen;
-
-    const QString localRoot = keyboardsDir();
-    const QString cachedRoot = g70::DefinitionFetcher::cachedPresetsDir();
-
-    auto scanRoot = [&](const QString &rootPath, bool isLocal, bool isCached) {
-        QDir root(rootPath);
-        if (!root.exists()) return;
-
-        const QStringList dirs = root.entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name);
-        for (const QString &entry : dirs) {
-            const QString dirPath = root.filePath(entry);
-            QDir d(dirPath);
-            const QString manifestPath = d.filePath(QStringLiteral("manifest.json"));
-            const QString artBasePath = d.filePath(QStringLiteral("art_base.png"));
-            if (!QFileInfo::exists(manifestPath) && !QFileInfo::exists(artBasePath)) continue;
-
-            QJsonObject m;
-            QFile mf(manifestPath);
-            if (mf.open(QIODevice::ReadOnly)) {
-                m = QJsonDocument::fromJson(mf.readAll()).object();
-            }
-
-            const QString id = m.value(QStringLiteral("id")).toString(entry).trimmed().toLower();
-            if (seen.contains(id)) continue;
-            seen.insert(id);
-
-            const bool isDownloaded = isCached || QFileInfo::exists(d.filePath(QStringLiteral(".online")));
-
-            QVariantMap item;
-            item[QStringLiteral("id")] = id;
-            item[QStringLiteral("name")] = m.value(QStringLiteral("name")).toString(id);
-            item[QStringLiteral("vendorId")] = m.value(QStringLiteral("vendorId")).toString();
-            item[QStringLiteral("productId")] = m.value(QStringLiteral("productId")).toString();
-            item[QStringLiteral("backend")] = m.value(QStringLiteral("backend")).toString(QStringLiteral("via"));
-            item[QStringLiteral("rows")] = m.value(QStringLiteral("rows")).toInt(id == QLatin1String("05ac_024f") ? 6 : 5);
-            item[QStringLiteral("keys")] = m.value(QStringLiteral("keys")).toInt(0);
-            item[QStringLiteral("ledOrientation")] = m.value(QStringLiteral("ledOrientation")).toString(QStringLiteral("south"));
-            item[QStringLiteral("dir")] = dirPath;
-            item[QStringLiteral("isLocalOverride")] = isLocal;
-            item[QStringLiteral("isCachedOnline")] = isDownloaded;
-            item[QStringLiteral("overridesRepo")] = false;
-            item[QStringLiteral("baseImage")] = QFileInfo::exists(artBasePath) ? artBasePath : QString();
-            item[QStringLiteral("viaJson")] = QFileInfo::exists(d.filePath(QStringLiteral("via.json")))
-                                            ? d.filePath(QStringLiteral("via.json")) : QString();
-            item[QStringLiteral("layoutJson")] = QFileInfo::exists(d.filePath(QStringLiteral("layout.json")))
-                                               ? d.filePath(QStringLiteral("layout.json")) : QString();
-            item[QStringLiteral("specs")] = m.value(QStringLiteral("specs")).toObject().toVariantMap();
-
-            // Source PNGs (if present in source/)
-            QVariantMap src;
-            QDir sdir(d.filePath(QStringLiteral("source")));
-            auto pick = [&](const char *k, const QString &f) {
-                if (sdir.exists(f)) src[QString::fromLatin1(k)] = sdir.filePath(f);
-            };
-            pick("base", QStringLiteral("base.png"));
-            pick("idmap", QStringLiteral("idmap.png"));
-            pick("glow", QStringLiteral("glow.png"));
-            pick("normal", QStringLiteral("normal.png"));
-            item[QStringLiteral("source")] = src;
-
-            list.push_back(item);
-        }
-    };
-
-    // App keyboards folder first, then legacy online cache fallback
-    scanRoot(localRoot, true, false);
-    scanRoot(cachedRoot, false, true);
-    return list;
+    return g70::PresetLabService::installedPresets(keyboardsDir());
 }
 
 QVariantList Bridge::installedDrivers() const {
-    QVariantList list;
-    const QDir driversDir(g70::DefinitionFetcher::cachedDriversDir());
-    if (!driversDir.exists()) return list;
-
-    const QString prefix = QStringLiteral("lk-driver-");
-    const QFileInfoList entries = driversDir.entryInfoList(QDir::Files | QDir::NoDotAndDotDot, QDir::Name);
-    for (const QFileInfo &fileInfo : entries) {
-        const QString fileName = fileInfo.fileName();
-        if (!fileName.startsWith(prefix) || fileName.endsWith(QStringLiteral(".tmp"))) continue;
-
-        const QString backend = fileName.mid(prefix.size());
-        const QString approvedSha = QSettings()
-            .value(QStringLiteral("drivers/approvedSha256/") + backend)
-            .toString();
-
-        QVariantMap item;
-        item[QStringLiteral("backend")] = backend;
-        item[QStringLiteral("filename")] = fileName;
-        item[QStringLiteral("path")] = fileInfo.absoluteFilePath();
-        item[QStringLiteral("sizeBytes")] = fileInfo.size();
-        item[QStringLiteral("sha256")] = approvedSha;
-        list.push_back(item);
-    }
-    return list;
+    return g70::PresetLabService::installedDrivers();
 }
 
 bool Bridge::removeLocalPresetOverride(const QString &deviceId) {
@@ -1207,10 +974,13 @@ bool Bridge::removeDriver(const QString &backend) {
     if (key.isEmpty() || key.contains(QLatin1Char('/')) || key.contains(QStringLiteral(".."))) return false;
 
     const std::string stdKey = key.toStdString();
+#ifdef _WIN32
+    const QString binPath = g70::DefinitionFetcher::cachedDriversDir() + QStringLiteral("/lk-driver-") + key + QStringLiteral(".exe");
+#else
     const QString binPath = g70::DefinitionFetcher::cachedDriversDir() + QStringLiteral("/lk-driver-") + key;
+#endif
     if (!QFileInfo::exists(binPath)) return false;
 
-    // Detach UI from this backend on the main thread before tearing down the process on the worker thread.
     if (active_ && info_.backend == stdKey && !offlinePreview_) {
         clearBackend();
     }
@@ -1220,7 +990,6 @@ bool Bridge::removeDriver(const QString &backend) {
 
     QSettings().remove(QStringLiteral("drivers/approvedSha256/") + key);
 
-    // Tear down and erase ProcessBackend on the worker thread so housekeeping() never dereferences a freed backend.
     submit(QStringLiteral("remove_driver"), [this, stdKey, key]() -> QString {
         processBackends_.erase(stdKey);
         {
@@ -1245,290 +1014,14 @@ void Bridge::openDriversFolder() const {
     QDesktopServices::openUrl(QUrl::fromLocalFile(dir));
 }
 
-static QString normalizeHex4(const QString &raw) {
-    QString s = raw.trimmed().toLower();
-    if (s.startsWith(QStringLiteral("0x"))) s = s.mid(2);
-    bool ok = false;
-    const uint val = s.toUInt(&ok, 16);
-    if (!ok) return {};
-    return QStringLiteral("%1").arg(val & 0xFFFFu, 4, 16, QLatin1Char('0'));
-}
-
-static bool copyOverwrite(const QString &src, const QString &dst) {
-    if (src.isEmpty() || !QFileInfo::exists(src)) return false;
-    if (QFileInfo(src).canonicalFilePath() == QFileInfo(dst).canonicalFilePath()) return true;
-    QFile::remove(dst);
-    return QFile::copy(src, dst);
-}
-
 void Bridge::compilePreset(const QVariantMap &spec) {
-    if (buildProc_ && buildProc_->state() != QProcess::NotRunning) {
-        emit presetBuildLog(QStringLiteral("A build is already running…"));
-        return;
-    }
-
-    const QString vidHex = normalizeHex4(spec.value(QStringLiteral("vendorId")).toString());
-    const QString pidHex = normalizeHex4(spec.value(QStringLiteral("productId")).toString());
-    if (vidHex.isEmpty() || pidHex.isEmpty()) {
-        emit presetBuildFinished(false, {}, {}, QStringLiteral("Invalid USB Vendor ID or Product ID (use 4-digit hex, e.g. 0x3434)"));
-        return;
-    }
-
-    const QString devId = vidHex + QLatin1Char('_') + pidHex;
-    const QString name = spec.value(QStringLiteral("name")).toString().trimmed();
-    const QString backend = spec.value(QStringLiteral("backend"), QStringLiteral("via")).toString().trimmed();
-    const int rows = std::clamp(spec.value(QStringLiteral("rows"), 5).toInt(), 1, 12);
-    const int width = std::clamp(spec.value(QStringLiteral("width"), 1596).toInt(), 400, 3200);
-
-    const QString presetDir = keyboardsDir() + QLatin1Char('/') + devId;
-    const QString srcDir = presetDir + QStringLiteral("/source");
-    QDir().mkpath(srcDir);
-
-    emit presetBuildLog(QStringLiteral("Preparing preset %1 in %2").arg(devId, presetDir));
-
-    // Copy source PNGs (only base.png and idmap.png are required; others are optional/auto-synthesized)
-    struct LayerDef { const char *key; const char *file; bool required; };
-    const LayerDef layers[] = {
-        {"base", "base.png", true},
-        {"idmap", "idmap.png", true},
-        {"keys", "keys.png", false},
-        {"glow", "glow.png", false},
-        {"normal", "normal.png", false},
-        {"mask", "mask.png", false},
-    };
-
-    for (const auto &l : layers) {
-        const QString srcPath = urlToLocalPath(spec.value(QString::fromLatin1(l.key)).toString());
-        const QString dstPath = srcDir + QLatin1Char('/') + QString::fromLatin1(l.file);
-        if (srcPath.isEmpty()) {
-            if (l.required) {
-                emit presetBuildFinished(false, devId, presetDir,
-                    QStringLiteral("Missing required layer: %1").arg(QString::fromLatin1(l.file)));
-                return;
-            }
-            // Remove stale optional layer if omitted on recompile
-            QFile::remove(dstPath);
-            continue;
-        }
-        if (!copyOverwrite(srcPath, dstPath)) {
-            emit presetBuildFinished(false, devId, presetDir,
-                QStringLiteral("Could not copy %1").arg(srcPath));
-            return;
-        }
-    }
-
-    const QString viaSrc = urlToLocalPath(spec.value(QStringLiteral("viaJson")).toString());
-    if (!viaSrc.isEmpty()) {
-        copyOverwrite(viaSrc, presetDir + QStringLiteral("/via.json"));
-        emit presetBuildLog(QStringLiteral("Copied via.json"));
-    }
-
-    // Preserve existing manifest fields (hid, capabilities, keys) and layout.json from local preset
-    QJsonObject manifest;
-    const QStringList baseCandidates = {
-        presetDir,
-        g70::DefinitionFetcher::cachedPresetsDir() + QLatin1Char('/') + devId,
-    };
-    QFile::remove(presetDir + QStringLiteral("/.online"));
-    for (const QString &cand : baseCandidates) {
-        if (manifest.isEmpty()) {
-            QFile existingMf(cand + QStringLiteral("/manifest.json"));
-            if (existingMf.open(QIODevice::ReadOnly)) {
-                manifest = QJsonDocument::fromJson(existingMf.readAll()).object();
-            }
-        }
-        const QString candLayout = cand + QStringLiteral("/layout.json");
-        const QString dstLayout = presetDir + QStringLiteral("/layout.json");
-        if (!QFileInfo::exists(dstLayout) && QFileInfo::exists(candLayout)) {
-            copyOverwrite(candLayout, dstLayout);
-            emit presetBuildLog(QStringLiteral("Preserved layout.json from preset"));
-        }
-    }
-
-    // Merge updated identity & display metadata
-    manifest[QStringLiteral("id")] = devId;
-    manifest[QStringLiteral("name")] = name.isEmpty() ? devId : name;
-    manifest[QStringLiteral("vendorId")] = QStringLiteral("0x") + vidHex;
-    manifest[QStringLiteral("productId")] = QStringLiteral("0x") + pidHex;
-    manifest[QStringLiteral("backend")] = backend;
-    manifest[QStringLiteral("rows")] = rows;
-    manifest[QStringLiteral("width")] = width;
-    if (!manifest.contains(QStringLiteral("height"))) manifest[QStringLiteral("height")] = 0;
-    const QString ledOri = spec.value(QStringLiteral("ledOrientation"), QStringLiteral("south")).toString().trimmed();
-    if (!ledOri.isEmpty()) manifest[QStringLiteral("ledOrientation")] = ledOri;
-
-    const QVariantMap specsMap = spec.value(QStringLiteral("specs")).toMap();
-    QJsonObject specsObj;
-    for (auto it = specsMap.begin(); it != specsMap.end(); ++it) {
-        const QString v = it.value().toString().trimmed();
-        if (!v.isEmpty()) specsObj[it.key()] = v;
-    }
-    if (!specsObj.isEmpty()) manifest[QStringLiteral("specs")] = specsObj;
-
-    {
-        QFile mf(presetDir + QStringLiteral("/manifest.json"));
-        if (!mf.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
-            emit presetBuildFinished(false, devId, presetDir, QStringLiteral("Failed to write manifest.json"));
-            return;
-        }
-        mf.write(QJsonDocument(manifest).toJson(QJsonDocument::Indented));
-    }
-
-    // Extract bundled build_art.py to temp dir so Preset Lab works standalone
-    const QString scriptPath = QStandardPaths::writableLocation(QStandardPaths::TempLocation)
-                             + QStringLiteral("/linux-keyboards-build_art.py");
-    {
-        QFile res(QStringLiteral(":/resources/build_art.py"));
-        if (!res.open(QIODevice::ReadOnly)) {
-            emit presetBuildFinished(false, devId, presetDir, QStringLiteral("Bundled build_art.py resource missing"));
-            return;
-        }
-        QFile out(scriptPath);
-        if (!out.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
-            emit presetBuildFinished(false, devId, presetDir, QStringLiteral("Could not write temporary build_art.py"));
-            return;
-        }
-        out.write(res.readAll());
-    }
-
-    buildingDeviceId_ = devId;
-    buildingPresetDir_ = presetDir;
-
-    if (!buildProc_) {
-        buildProc_ = new QProcess(this);
-        buildProc_->setProcessChannelMode(QProcess::MergedChannels);
-        connect(buildProc_, &QProcess::readyReadStandardOutput, this, [this] {
-            const QString chunk = QString::fromUtf8(buildProc_->readAllStandardOutput());
-            for (const QString &line : chunk.split(QLatin1Char('\n'), Qt::SkipEmptyParts)) {
-                emit presetBuildLog(line);
-            }
-        });
-        connect(buildProc_, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), this,
-                [this](int code, QProcess::ExitStatus st) {
-                    const QString rem = QString::fromUtf8(buildProc_->readAllStandardOutput()).trimmed();
-                    if (!rem.isEmpty()) emit presetBuildLog(rem);
-                    const bool ok = (st == QProcess::NormalExit && code == 0);
-                    if (ok) {
-                        reloadPresets();
-                        emit presetBuildFinished(true, buildingDeviceId_, buildingPresetDir_,
-                                                 QStringLiteral("Compiled & installed %1").arg(buildingDeviceId_));
-                    } else {
-                        emit presetBuildFinished(false, buildingDeviceId_, buildingPresetDir_,
-                                                 QStringLiteral("build_art.py failed (exit %1). Ensure python3, pillow, numpy, and scipy are installed.").arg(code));
-                    }
-                });
-    }
-
-    // Inside an AppImage, strip APPDIR entries from LD_LIBRARY_PATH and Qt/Python env
-    // so host python3 + pillow/numpy/scipy don't load incompatible bundled shared libraries.
-    buildProc_->setProcessEnvironment(sanitizedBuildEnvironment());
-
-    emit presetBuildLog(QStringLiteral("Running python3 build_art.py %1 …").arg(presetDir));
-    buildProc_->start(QStringLiteral("python3"), {scriptPath, presetDir});
+    presetLab_.compilePreset(spec, keyboardsDir());
 }
 
 QString Bridge::exportPresetForPr(const QString &deviceId,
                                   const QString &destFolderUrlOrPath,
                                   bool includeSource) const {
-    const QString id = deviceId.trimmed().toLower();
-    QString srcDir = keyboardsDir() + QLatin1Char('/') + id;
-    if (!QFileInfo::exists(srcDir + QStringLiteral("/manifest.json"))) {
-        const QString cached = g70::DefinitionFetcher::cachedPresetsDir() + QLatin1Char('/') + id;
-        if (QFileInfo::exists(cached + QStringLiteral("/manifest.json"))) {
-            srcDir = cached;
-        }
-    }
-    const QString destRoot = urlToLocalPath(destFolderUrlOrPath);
-    if (id.isEmpty() || destRoot.isEmpty() || !QFileInfo::exists(srcDir + QStringLiteral("/manifest.json"))) {
-        return {};
-    }
-
-    const bool isRepoClone = QDir(destRoot).exists(QStringLiteral("keyboards"))
-                          || QFileInfo::exists(destRoot + QStringLiteral("/index.json"));
-    const QString targetDir = isRepoClone
-                            ? (destRoot + QStringLiteral("/keyboards/") + id)
-                            : (destRoot + QLatin1Char('/') + id);
-    QDir().mkpath(targetDir);
-
-    const QStringList runtimeFiles = {
-        QStringLiteral("manifest.json"),
-        QStringLiteral("layout.json"),
-        QStringLiteral("art_base.png"),
-        QStringLiteral("art_slot.png"),
-        QStringLiteral("art_glow.png"),
-        QStringLiteral("art_normal.png"),
-        QStringLiteral("keyrects.json"),
-        QStringLiteral("via.json")
-    };
-    for (const QString &f : runtimeFiles) {
-        const QString s = srcDir + QLatin1Char('/') + f;
-        if (QFileInfo::exists(s)) {
-            copyOverwrite(s, targetDir + QLatin1Char('/') + f);
-        }
-    }
-
-    if (includeSource) {
-        const QDir srcSub(srcDir + QStringLiteral("/source"));
-        if (srcSub.exists()) {
-            const QString dstSub = targetDir + QStringLiteral("/source");
-            QDir().mkpath(dstSub);
-            for (const QFileInfo &fi : srcSub.entryInfoList(QDir::Files | QDir::NoDotAndDotDot)) {
-                copyOverwrite(fi.absoluteFilePath(), dstSub + QLatin1Char('/') + fi.fileName());
-            }
-        }
-    }
-
-    // If exporting into a linux-keyboard-presets clone, automatically upsert index.json
-    // so tools/validate_presets.py passes out of the box.
-    const QString indexPath = destRoot + QStringLiteral("/index.json");
-    if (QFileInfo::exists(indexPath)) {
-        QFile mf(targetDir + QStringLiteral("/manifest.json"));
-        QFile idxf(indexPath);
-        if (mf.open(QIODevice::ReadOnly) && idxf.open(QIODevice::ReadOnly)) {
-            const QJsonObject mObj = QJsonDocument::fromJson(mf.readAll()).object();
-            QJsonObject idxRoot = QJsonDocument::fromJson(idxf.readAll()).object();
-            idxf.close();
-            if (!mObj.isEmpty() && !idxRoot.isEmpty()) {
-                QJsonObject entry;
-                entry.insert(QStringLiteral("id"), id);
-                entry.insert(QStringLiteral("name"), mObj.value(QStringLiteral("name")).toString(id));
-                entry.insert(QStringLiteral("vendorId"), mObj.value(QStringLiteral("vendorId")).toString());
-                entry.insert(QStringLiteral("productId"), mObj.value(QStringLiteral("productId")).toString());
-                entry.insert(QStringLiteral("backend"), mObj.value(QStringLiteral("backend")).toString(QStringLiteral("via")));
-                entry.insert(QStringLiteral("path"), QStringLiteral("keyboards/") + id);
-                entry.insert(QStringLiteral("hasArtPack"),
-                             QFileInfo::exists(targetDir + QStringLiteral("/art_base.png")) &&
-                             QFileInfo::exists(targetDir + QStringLiteral("/art_slot.png")) &&
-                             QFileInfo::exists(targetDir + QStringLiteral("/art_glow.png")) &&
-                             QFileInfo::exists(targetDir + QStringLiteral("/art_normal.png")) &&
-                             QFileInfo::exists(targetDir + QStringLiteral("/keyrects.json")));
-                entry.insert(QStringLiteral("hasViaJson"),
-                             QFileInfo::exists(targetDir + QStringLiteral("/via.json")));
-                entry.insert(QStringLiteral("hasLayoutJson"),
-                             QFileInfo::exists(targetDir + QStringLiteral("/layout.json")));
-
-                QJsonArray kbs = idxRoot.value(QStringLiteral("keyboards")).toArray();
-                bool replaced = false;
-                for (int i = 0; i < kbs.size(); ++i) {
-                    if (kbs[i].toObject().value(QStringLiteral("id")).toString().toLower() == id) {
-                        kbs[i] = entry;
-                        replaced = true;
-                        break;
-                    }
-                }
-                if (!replaced) kbs.append(entry);
-                idxRoot.insert(QStringLiteral("keyboards"), kbs);
-
-                QFile outIdx(indexPath);
-                if (outIdx.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
-                    outIdx.write(QJsonDocument(idxRoot).toJson(QJsonDocument::Indented));
-                    outIdx.close();
-                }
-            }
-        }
-    }
-
-    return targetDir;
+    return g70::PresetLabService::exportPresetForPr(deviceId, keyboardsDir(), destFolderUrlOrPath, includeSource);
 }
 
 // --------------------------------------------------------------------------- undo / redo
@@ -1574,32 +1067,6 @@ void Bridge::redo() {
 }
 
 // --------------------------------------------------------------------------- profiles & session
-QString Bridge::profilesFilePath() const {
-    const QString dir = configRoot() + QStringLiteral("/profiles");
-    QDir().mkpath(dir);
-    return dir + QLatin1Char('/') + deviceId() + QStringLiteral(".json");
-}
-
-QString Bridge::sessionFilePath() const {
-    const QString dir = configRoot() + QStringLiteral("/sessions");
-    QDir().mkpath(dir);
-    return dir + QLatin1Char('/') + deviceId() + QStringLiteral(".json");
-}
-
-bool Bridge::readProfilesFile(QJsonObject &out) const {
-    QFile f(profilesFilePath());
-    if (!f.open(QIODevice::ReadOnly)) return false;
-    out = QJsonDocument::fromJson(f.readAll()).object();
-    return true;
-}
-
-void Bridge::writeProfilesFile(const QJsonObject &root) const {
-    QFile wf(profilesFilePath());
-    if (wf.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
-        wf.write(QJsonDocument(root).toJson(QJsonDocument::Indented));
-    }
-}
-
 QJsonArray Bridge::colorHexArray() const {
     QJsonArray cols;
     for (const auto &c : keyColors_) cols.append(hexOf(c));
@@ -1613,49 +1080,24 @@ void Bridge::refreshProfileList() {
         emit profilesChanged();
         return;
     }
-    QJsonObject root;
-    if (readProfilesFile(root)) {
-        const QJsonObject profiles = root.value(QStringLiteral("profiles")).toObject();
-        profileNames_ = profiles.keys();
-        profileNames_.sort(Qt::CaseInsensitive);
-        const QString last = root.value(QStringLiteral("active")).toString();
-        if (profileNames_.contains(last)) activeProfile_ = last;
-    }
+    profileNames_ = g70::ProfileStore::listProfiles(deviceId(), &activeProfile_);
     emit profilesChanged();
 }
 
 QVariantMap Bridge::loadSessionState() const {
     if (!active_ || info_.id.empty()) return {};
-    QFile f(sessionFilePath());
-    if (!f.open(QIODevice::ReadOnly)) return {};
-    return QJsonDocument::fromJson(f.readAll()).object().toVariantMap();
+    return g70::ProfileStore::loadSession(deviceId());
 }
 
 void Bridge::saveSessionState(const QVariantMap &state) {
     if (!active_ || info_.id.empty() || !restoreSession_) return;
-    QJsonObject obj = QJsonObject::fromVariantMap(state);
-    obj.insert(QStringLiteral("colors"), colorHexArray());
-
-    QFile f(sessionFilePath());
-    if (f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
-        f.write(QJsonDocument(obj).toJson(QJsonDocument::Compact));
-    }
+    g70::ProfileStore::saveSession(deviceId(), state, colorHexArray());
 }
 
 void Bridge::saveProfile(const QString &name, const QVariantMap &state) {
     const QString clean = name.trimmed();
     if (!active_ || info_.id.empty() || clean.isEmpty()) return;
-
-    QJsonObject root;
-    readProfilesFile(root);
-    QJsonObject profiles = root.value(QStringLiteral("profiles")).toObject();
-    QJsonObject entry = QJsonObject::fromVariantMap(state);
-    entry.insert(QStringLiteral("colors"), colorHexArray());
-    profiles.insert(clean, entry);
-    root.insert(QStringLiteral("profiles"), profiles);
-    root.insert(QStringLiteral("active"), clean);
-
-    writeProfilesFile(root);
+    g70::ProfileStore::saveProfile(deviceId(), clean, state, colorHexArray());
     refreshProfileList();
     activeProfile_ = clean;
     emit profilesChanged();
@@ -1663,12 +1105,9 @@ void Bridge::saveProfile(const QString &name, const QVariantMap &state) {
 
 QVariantMap Bridge::loadProfile(const QString &name) {
     if (!active_ || info_.id.empty()) return {};
-    QJsonObject root;
-    if (!readProfilesFile(root)) return {};
-    const QJsonObject profiles = root.value(QStringLiteral("profiles")).toObject();
-    if (!profiles.contains(name)) return {};
+    const QJsonObject entry = g70::ProfileStore::loadProfile(deviceId(), name);
+    if (entry.isEmpty()) return {};
 
-    const QJsonObject entry = profiles.value(name).toObject();
     const QJsonArray cols = entry.value(QStringLiteral("colors")).toArray();
     if (size_t(cols.size()) == keyColors_.size()) {
         pushUndoSnapshot();
@@ -1681,8 +1120,6 @@ QVariantMap Bridge::loadProfile(const QString &name) {
         emit colorsReset(colors());
     }
 
-    root.insert(QStringLiteral("active"), name);
-    writeProfilesFile(root);
     activeProfile_ = name;
     emit profilesChanged();
     return entry.toVariantMap();
@@ -1690,15 +1127,7 @@ QVariantMap Bridge::loadProfile(const QString &name) {
 
 void Bridge::deleteProfile(const QString &name) {
     if (!active_ || info_.id.empty() || name.isEmpty()) return;
-    QJsonObject root;
-    if (!readProfilesFile(root)) return;
-    QJsonObject profiles = root.value(QStringLiteral("profiles")).toObject();
-    profiles.remove(name);
-    root.insert(QStringLiteral("profiles"), profiles);
-    if (root.value(QStringLiteral("active")).toString() == name) {
-        root.remove(QStringLiteral("active"));
-    }
-    writeProfilesFile(root);
+    g70::ProfileStore::deleteProfile(deviceId(), name);
     refreshProfileList();
 }
 
@@ -1778,98 +1207,10 @@ void Bridge::snapshotPrev() {
 }
 
 void Bridge::rebuildLut() {
-    lut_ = QImage(g70::kSlots, 1, QImage::Format_RGBA8888);
-    lut_.fill(Qt::black);
-    const size_t n = std::min(keySlots_.size(), keyColors_.size());
-    for (size_t i = 0; i < n; ++i) {
-        const int slot = keySlots_[i];
-        if (slot > 0 && slot < g70::kSlots) {
-            const g70::Rgb &c = keyColors_[i];
-            lut_.setPixelColor(slot, 0, QColor(c.r, c.g, c.b));
-        }
-    }
-    lightmap_ = buildLightmap(lut_);
+    lut_ = g70::buildSlotLut(keySlots_, keyColors_);
+    lightmap_ = g70::buildBlurredLightmap(lut_, keySlots_, keyRects_);
     ++lutVersion_;
     emit lutChanged();
-}
-
-// Builds a smooth 160x64 optical lightmap from key rectangles + a 2-pass separable box blur.
-QImage Bridge::buildLightmap(const QImage &lut) const {
-    constexpr int W = 160, H = 64;
-    std::vector<float> buf(size_t(W * H * 3), 0.0f);
-    std::vector<float> tmp(size_t(W * H * 3), 0.0f);
-
-    const size_t count = std::min(keySlots_.size(), keyRects_.size());
-    for (size_t i = 0; i < count; ++i) {
-        const int slot = keySlots_[i];
-        if (slot <= 0 || slot >= lut.width()) continue;
-        const QColor c = lut.pixelColor(slot, 0);
-        if (c.red() == 0 && c.green() == 0 && c.blue() == 0) continue;
-        const float r = c.red() / 255.0f, g = c.green() / 255.0f, b = c.blue() / 255.0f;
-        const auto &rc = keyRects_[i];
-        const int x0 = std::clamp(int(std::floor(rc[0] * W)) - 1, 0, W - 1);
-        const int y0 = std::clamp(int(std::floor(rc[1] * H)) - 1, 0, H - 1);
-        const int x1 = std::clamp(int(std::ceil((rc[0] + rc[2]) * W)) + 1, 0, W);
-        const int y1 = std::clamp(int(std::ceil((rc[1] + rc[3]) * H)) + 1, 0, H);
-        for (int y = y0; y < y1; ++y) {
-            float *row = buf.data() + size_t(y * W * 3);
-            for (int x = x0; x < x1; ++x) {
-                row[x * 3 + 0] = std::max(row[x * 3 + 0], r);
-                row[x * 3 + 1] = std::max(row[x * 3 + 1], g);
-                row[x * 3 + 2] = std::max(row[x * 3 + 2], b);
-            }
-        }
-    }
-
-    auto boxBlur = [&](int rad) {
-        const float inv = 1.0f / float(2 * rad + 1);
-        for (int y = 0; y < H; ++y) {
-            const float *src = buf.data() + size_t(y * W * 3);
-            float *dst = tmp.data() + size_t(y * W * 3);
-            for (int x = 0; x < W; ++x) {
-                float sr = 0, sg = 0, sb = 0;
-                for (int k = -rad; k <= rad; ++k) {
-                    const int xx = std::clamp(x + k, 0, W - 1);
-                    sr += src[xx * 3 + 0];
-                    sg += src[xx * 3 + 1];
-                    sb += src[xx * 3 + 2];
-                }
-                dst[x * 3 + 0] = sr * inv;
-                dst[x * 3 + 1] = sg * inv;
-                dst[x * 3 + 2] = sb * inv;
-            }
-        }
-        for (int x = 0; x < W; ++x) {
-            for (int y = 0; y < H; ++y) {
-                float sr = 0, sg = 0, sb = 0;
-                for (int k = -rad; k <= rad; ++k) {
-                    const int yy = std::clamp(y + k, 0, H - 1);
-                    const float *p = tmp.data() + size_t((yy * W + x) * 3);
-                    sr += p[0]; sg += p[1]; sb += p[2];
-                }
-                float *dst = buf.data() + size_t((y * W + x) * 3);
-                dst[0] = sr * inv;
-                dst[1] = sg * inv;
-                dst[2] = sb * inv;
-            }
-        }
-    };
-
-    boxBlur(3);
-    boxBlur(3);
-
-    QImage out(W, H, QImage::Format_RGBA8888);
-    for (int y = 0; y < H; ++y) {
-        uchar *line = out.scanLine(y);
-        const float *src = buf.data() + size_t(y * W * 3);
-        for (int x = 0; x < W; ++x) {
-            line[x * 4 + 0] = uchar(std::clamp(src[x * 3 + 0] * 255.0f, 0.0f, 255.0f));
-            line[x * 4 + 1] = uchar(std::clamp(src[x * 3 + 1] * 255.0f, 0.0f, 255.0f));
-            line[x * 4 + 2] = uchar(std::clamp(src[x * 3 + 2] * 255.0f, 0.0f, 255.0f));
-            line[x * 4 + 3] = 255;
-        }
-    }
-    return out;
 }
 
 QVariantList Bridge::keyRects() const {
@@ -1967,76 +1308,23 @@ QStringList Bridge::presetsSearchRoots() const {
 }
 
 g70::KeyboardBackend *Bridge::probeAnyBackend() {
-    hid_init();
-    hid_device_info *head = hid_enumerate(0, 0);
-    std::set<std::string> pluggedIds;
-    for (hid_device_info *p = head; p; p = p->next) {
-        if (p->vendor_id == 0 && p->product_id == 0) continue;
-        pluggedIds.insert(deviceIdHex(p->vendor_id, p->product_id).toStdString());
-    }
-    if (head) hid_free_enumeration(head);
-
-    // Build a quick lookup map from index.json (cached) for boards without local presets yet
-    struct IndexEntry { std::string backend; QString name; QString relPath; bool hasArtPack = false; };
-    std::map<std::string, IndexEntry> indexMap;
-    if (!presetsRepoUrl_.isEmpty()) {
-        const QByteArray idxBytes = g70::DefinitionFetcher::fetchRemoteIndex(presetsRepoUrl_, false);
-        const QJsonArray arr = QJsonDocument::fromJson(idxBytes).object().value(QStringLiteral("keyboards")).toArray();
-        for (const QJsonValue &v : arr) {
-            const QJsonObject o = v.toObject();
-            const std::string kid = o.value(QStringLiteral("id")).toString().trimmed().toLower().toStdString();
-            const std::string b = o.value(QStringLiteral("backend")).toString().trimmed().toLower().toStdString();
-            if (!kid.empty() && !b.empty()) {
-                const QString relPath = o.value(QStringLiteral("path")).toString(QStringLiteral("keyboards/") + QString::fromStdString(kid)).trimmed();
-                indexMap[kid] = {
-                    b,
-                    o.value(QStringLiteral("name")).toString(QString::fromStdString(kid)),
-                    relPath,
-                    o.value(QStringLiteral("hasArtPack")).toBool(false)
-                };
-            }
-        }
-    }
-
+    const auto candidates = g70::discoverBackendCandidates(customPresetsDir_, presetsRepoUrl_);
     const QStringList roots = presetsSearchRoots();
     QVariantMap detectedPendingDriver;
-    for (const std::string &id : pluggedIds) {
-        std::string backend;
-        QString boardName = QString::fromStdString(id);
-        QString presetDir;
-        QString previewImageUrl;
+    std::set<std::string> probedKeys;
 
-        g70::BoardPreset preset;
-        if (g70::PresetLoader::loadById(id, preset, customPresetsDir_)) {
-            backend = preset.backend;
-            if (!preset.name.empty()) boardName = QString::fromStdString(preset.name);
-            presetDir = preset.presetDir;
-            const QString localArt = presetDir + QStringLiteral("/art_base.png");
-            if (QFileInfo::exists(localArt)) {
-                previewImageUrl = QUrl::fromLocalFile(localArt).toString();
-            }
-        }
-        if (auto it = indexMap.find(id); it != indexMap.end()) {
-            if (backend.empty()) backend = it->second.backend;
-            if (boardName == QString::fromStdString(id)) boardName = it->second.name;
-            if (previewImageUrl.isEmpty() && it->second.hasArtPack && !presetsRepoUrl_.isEmpty()) {
-                QString base = presetsRepoUrl_;
-                if (!base.endsWith(QLatin1Char('/'))) base += QLatin1Char('/');
-                QString rel = it->second.relPath;
-                if (!rel.endsWith(QLatin1Char('/'))) rel += QLatin1Char('/');
-                previewImageUrl = base + rel + QStringLiteral("art_base.png");
-            }
-        }
-
-        if (backend.empty() && id.rfind("046d_", 0) == 0 &&
-            !g70::ProcessBackend::findDriverBinary("logitech_hidpp").isEmpty()) {
-            backend = "logitech_hidpp";
-        }
-
-        if (backend.empty() || backend == "via") continue;
+    for (const auto &cand : candidates) {
+        const std::string &backend = cand.backend;
+        const std::string &id = cand.deviceId;
+        const QString &boardName = cand.boardName;
+        const QString &presetDir = cand.presetDir;
+        const QString &previewImageUrl = cand.previewImageUrl;
 
         // If the external driver binary is available locally, run/probe it
         if (!g70::ProcessBackend::findDriverBinary(backend).isEmpty()) {
+            const std::string probeKey = backend + "|" + presetDir.toStdString();
+            if (!probedKeys.insert(probeKey).second) continue;
+
             auto &slot = processBackends_[backend];
             if (!slot) slot = std::make_unique<g70::ProcessBackend>(backend);
             slot->setPresetsContext(presetDir, roots);
@@ -2566,197 +1854,33 @@ void Bridge::triggerPreviewKey(int index) {
 void Bridge::renderEffectFrame() {
     if (!active_) return;
 
-    // Resolve semantic PreviewKind from the active backend's EffectSpec
-    g70::PreviewKind kind = g70::PreviewKind::Solid;
+    g70::EffectPreviewParams params;
+    params.kind = g70::PreviewKind::Solid;
     for (const auto &e : active_->effects()) {
         if (e.id == previewEffect_) {
-            kind = e.preview;
+            params.kind = e.preview;
             break;
         }
     }
+    params.color = previewColor_;
+    params.speed = previewSpeed_;
+    params.direction = previewDirection_;
+    params.colorful = previewColorful_;
+    params.elapsedSec = previewClock_.elapsed() / 1000.0;
+    params.triggerX = triggerX_;
+    params.triggerY = triggerY_;
+    params.triggerTime = triggerTime_;
+    params.triggerKeyIdx = triggerKeyIdx_;
+    params.wantArtOutputs = artPack_.valid;
 
-    constexpr double kTwoPi = 6.283185307179586;
-    const double tRaw = previewClock_.elapsed() / 1000.0;
-    const double rate = 0.35 + previewSpeed_ * 0.36;
-    const double t = tRaw * rate;
-
-    double dx = -1.0, dy = 0.0;
-    if (previewDirection_ == 1) { dx = 1.0; dy = 0.0; }
-    else if (previewDirection_ == 2) { dx = 0.0; dy = -1.0; }
-    else if (previewDirection_ == 3) { dx = 0.0; dy = 1.0; }
-
-    double trigAge = (tRaw - triggerTime_) * rate;
-    double tx = triggerX_, ty = triggerY_;
-    int tIdx = triggerKeyIdx_;
-    if (trigAge > 2.4 && !keyPos_.empty()) {
-        const int beat = int(std::floor(t / 1.4));
-        tIdx = int(std::floor(hash01(beat + 17) * keyPos_.size())) % int(keyPos_.size());
-        tx = keyPos_[size_t(tIdx)].nx;
-        ty = keyPos_[size_t(tIdx)].ny;
-        trigAge = std::fmod(t, 1.4);
-    }
-
-    QImage img(g70::kSlots, 1, QImage::Format_RGBA8888);
-    img.fill(Qt::black);
-    QStringList hexList;
-    if (!artPack_.valid) hexList.reserve(int(keyPos_.size()));
-
-    auto pickColor = [&](double hue, double intensity) -> QColor {
-        if (previewColorful_) return hsvColor(hue, 0.92, clamp01(intensity));
-        return scaleColor(previewColor_, intensity);
-    };
-
-    const auto &L = active_->layout();
-    for (size_t i = 0; i < keyPos_.size(); ++i) {
-        const auto &kp = keyPos_[i];
-        const double x = kp.nx, y = kp.ny;
-        const double proj = x * dx + y * dy;
-        QColor col = Qt::black;
-
-        switch (kind) {
-        case g70::PreviewKind::Off:
-            col = Qt::black;
-            break;
-        case g70::PreviewKind::None:
-        case g70::PreviewKind::Solid:
-            col = previewColorful_ ? hsvColor(x * 0.85 + y * 0.15, 0.9, 1.0) : scaleColor(previewColor_, 1.0);
-            break;
-        case g70::PreviewKind::AlphasMods: {
-            const bool isMod = (i < L.size() && (L[i].w > 1.15 || x < 0.12 || x > 0.86 || y < 0.15));
-            const QColor base = scaleColor(previewColor_, 1.0);
-            col = isMod ? hsvColor(base.hsvHueF() + 0.12, std::max(0.5, double(base.hsvSaturationF())), 0.95) : base;
-            break;
-        }
-        case g70::PreviewKind::GradientUD: {
-            const QColor base = scaleColor(previewColor_, 1.0);
-            col = hsvColor(base.hsvHueF() + y * 0.25, std::max(0.55, double(base.hsvSaturationF())), 1.0);
-            break;
-        }
-        case g70::PreviewKind::GradientLR: {
-            const QColor base = scaleColor(previewColor_, 1.0);
-            col = hsvColor(base.hsvHueF() + x * 0.30, std::max(0.55, double(base.hsvSaturationF())), 1.0);
-            break;
-        }
-        case g70::PreviewKind::ReactiveKey: {
-            const double dist = std::hypot((x - tx) * 2.2, y - ty);
-            const double k = (int(i) == tIdx ? 1.0 : std::exp(-dist * 9.0) * 0.35) * std::exp(-trigAge * 2.1);
-            col = pickColor(hash01(tIdx) + 0.15, k);
-            break;
-        }
-        case g70::PreviewKind::ReactiveFadeOff: {
-            const double dist = std::hypot((x - tx) * 2.2, y - ty);
-            const double dip = (int(i) == tIdx ? 1.0 : std::exp(-dist * 10.0) * 0.3) * std::exp(-trigAge * 2.1);
-            col = pickColor(x * 0.7 + t * 0.05, 1.0 - dip);
-            break;
-        }
-        case g70::PreviewKind::Twinkle: {
-            const double ph = hash01(int(i) + 3) * kTwoPi;
-            const double spd = 1.6 + hash01(int(i) + 91) * 2.2;
-            const double tw = std::pow(0.5 + 0.5 * std::sin(t * spd + ph), 5.0);
-            col = pickColor(hash01(int(i) + 41) + t * 0.08, 0.10 + 0.90 * tw);
-            break;
-        }
-        case g70::PreviewKind::Rain: {
-            const double colSeed = hash01(int(std::round(x * 18.0)) + 11);
-            const double fall = std::fmod(y - t * (0.55 + colSeed * 0.45) + colSeed * 3.7, 1.0);
-            const double f = fall < 0.0 ? fall + 1.0 : fall;
-            col = pickColor(colSeed + t * 0.06, std::pow(1.0 - f, 3.2));
-            break;
-        }
-        case g70::PreviewKind::RainbowWave:
-            col = hsvColor(x * 0.85 - t * 0.22 + y * 0.18, 0.92, 1.0);
-            break;
-        case g70::PreviewKind::Breathing: {
-            const double b = 0.08 + 0.92 * (0.5 - 0.5 * std::cos(t * 1.45));
-            const double cycle = std::floor(t * 1.45 / kTwoPi) * 0.19;
-            col = pickColor(cycle, b);
-            break;
-        }
-        case g70::PreviewKind::SpectrumCycle:
-            col = hsvColor(t * 0.12, 0.92, 1.0);
-            break;
-        case g70::PreviewKind::RippleOut: {
-            const double r = std::hypot((x - 0.5) * 1.6, y - 0.5);
-            const double w = 0.5 + 0.5 * std::sin((r * 1.9 - t * 0.75) * kTwoPi);
-            col = previewColorful_ ? hsvColor(r * 0.9 - t * 0.32, 0.92, 0.35 + 0.65 * w)
-                                   : scaleColor(previewColor_, 0.12 + 0.88 * std::pow(w, 1.6));
-            break;
-        }
-        case g70::PreviewKind::ScrollingWave: {
-            const double wave = 0.5 + 0.5 * std::sin((proj * 1.2 - t * 0.65) * kTwoPi);
-            col = previewColorful_ ? hsvColor(proj * 0.7 - t * 0.30, 0.92, 0.45 + 0.55 * wave)
-                                   : scaleColor(previewColor_, 0.12 + 0.88 * wave);
-            break;
-        }
-        case g70::PreviewKind::Marquee: {
-            const double p = std::fmod(proj - t * 0.55, 1.0);
-            const double f = p < 0.0 ? p + 1.0 : p;
-            col = pickColor(proj * 0.8 - t * 0.25, 0.08 + 0.92 * std::pow(std::sin(f * 3.14159265), 2.2));
-            break;
-        }
-        case g70::PreviewKind::Pinwheel: {
-            const double ang = std::atan2(y - 0.5, (x - 0.5) * 1.5) / kTwoPi + 0.5;
-            const double sweep = 0.5 + 0.5 * std::cos((ang - t * 0.35) * kTwoPi);
-            col = previewColorful_ ? hsvColor(ang - t * 0.32, 0.92, 0.55 + 0.45 * sweep)
-                                   : scaleColor(previewColor_, 0.10 + 0.90 * std::pow(sweep, 1.8));
-            break;
-        }
-        case g70::PreviewKind::ReactiveRing: {
-            const double r = std::hypot((x - tx) * 1.7, y - ty);
-            const double ring = std::exp(-std::pow((r - trigAge * 0.85) * 7.5, 2.0)) * std::exp(-trigAge * 0.9);
-            col = pickColor(r * 0.8 + hash01(tIdx), ring);
-            break;
-        }
-        case g70::PreviewKind::ReactiveRowBeam: {
-            const double rowMatch = std::exp(-std::pow((y - ty) * 14.0, 2.0));
-            const double beam = std::exp(-std::pow((std::abs(x - tx) - trigAge * 0.95) * 9.0, 2.0));
-            col = pickColor(std::abs(x - tx) * 0.6 + hash01(tIdx), rowMatch * beam * std::exp(-trigAge * 0.6));
-            break;
-        }
-        case g70::PreviewKind::ReactiveRipple: {
-            const double r = std::hypot((x - tx) * 1.7, y - ty);
-            const double env = std::exp(-std::abs(r - trigAge * 0.65) * 4.5) * std::exp(-trigAge * 0.75);
-            const double rip = 0.5 + 0.5 * std::cos((r * 5.0 - trigAge * 4.0) * kTwoPi);
-            col = pickColor(r * 0.7 - trigAge * 0.4 + hash01(tIdx), env * (0.35 + 0.65 * rip));
-            break;
-        }
-        case g70::PreviewKind::DiagonalWave: {
-            const double v = x * 0.75 + y * 0.45 - t * 0.32;
-            const double w = 0.5 + 0.5 * std::sin(v * kTwoPi);
-            col = previewColorful_ ? hsvColor(v, 0.88, 0.55 + 0.45 * w) : scaleColor(previewColor_, 0.18 + 0.82 * w);
-            break;
-        }
-        case g70::PreviewKind::CenterPulse: {
-            const double dist = std::abs(y - 0.5) * 2.0;
-            const double pulse = 0.5 + 0.5 * std::sin(t * 2.4 - dist * 2.6);
-            col = pickColor(0.55 - dist * 0.25 + t * 0.08, 0.10 + 0.90 * std::pow(pulse, 2.0));
-            break;
-        }
-        case g70::PreviewKind::DiagonalBand: {
-            const double diag = (x + y * 0.65) * (previewDirection_ == 0 ? -1.0 : 1.0);
-            const double p = std::fmod(diag - t * 0.55, 1.0);
-            const double f = p < 0.0 ? p + 1.0 : p;
-            col = pickColor(diag * 0.6 + t * 0.12, 0.10 + 0.90 * std::exp(-std::pow((f - 0.5) * 4.5, 2.0)));
-            break;
-        }
-        case g70::PreviewKind::Scanner: {
-            const double pos = 0.5 + 0.48 * std::sin(t * 1.85);
-            col = pickColor(pos * 0.8 + t * 0.1, 0.06 + 0.94 * std::exp(-std::pow((x - pos) * 6.5, 2.0)));
-            break;
-        }
-        }
-
-        if (kp.slot > 0 && kp.slot < g70::kSlots) img.setPixelColor(kp.slot, 0, col);
-        if (!artPack_.valid) hexList << col.name();
-    }
-
+    auto frame = g70::renderEffectPreviewFrame(params, keyPos_, keySlots_, keyRects_, active_->layout());
     if (artPack_.valid) {
-        previewLut_ = img;
-        previewLightmap_ = buildLightmap(previewLut_);
+        previewLut_ = std::move(frame.lut);
+        previewLightmap_ = std::move(frame.lightmap);
         ++previewLutVersion_;
         emit previewLutChanged();
     } else {
-        previewColors_ = hexList;
+        previewColors_ = std::move(frame.hexColors);
         emit previewColorsChanged();
     }
 }

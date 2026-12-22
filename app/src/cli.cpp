@@ -20,7 +20,17 @@
 #include <cstdio>
 #include <memory>
 #include <optional>
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
 #include <unistd.h>
+#endif
 
 namespace g70 {
 
@@ -29,6 +39,19 @@ namespace {
 constexpr int kWatchDebounceMs = 450;
 constexpr int kReconnectPollMs = 4000;
 
+#ifdef _WIN32
+QCoreApplication *gWatchApp = nullptr;
+
+BOOL WINAPI handleWindowsCtrl(DWORD ctrlType) {
+    if (ctrlType == CTRL_C_EVENT || ctrlType == CTRL_BREAK_EVENT || ctrlType == CTRL_CLOSE_EVENT) {
+        if (gWatchApp) {
+            QMetaObject::invokeMethod(gWatchApp, &QCoreApplication::quit, Qt::QueuedConnection);
+        }
+        return TRUE;
+    }
+    return FALSE;
+}
+#else
 int gSignalPipe[2] = {-1, -1};
 
 void handleTerminationSignal(int) {
@@ -38,6 +61,7 @@ void handleTerminationSignal(int) {
         (void)written;
     }
 }
+#endif
 
 void printOut(const QString &text) {
     std::fputs(text.toUtf8().constData(), stdout);
@@ -636,7 +660,11 @@ int runWatchCommand(const ParsedArgs &args, QCoreApplication &app) {
     });
     reconnectTimer.start();
 
-    // Clean shutdown on SIGINT / SIGTERM
+    // Clean shutdown on SIGINT / SIGTERM (or Ctrl+C on Windows)
+#ifdef _WIN32
+    gWatchApp = &app;
+    ::SetConsoleCtrlHandler(handleWindowsCtrl, TRUE);
+#else
     std::unique_ptr<QSocketNotifier> sigNotifier;
     if (::pipe(gSignalPipe) == 0) {
         std::signal(SIGINT, handleTerminationSignal);
@@ -649,16 +677,22 @@ int runWatchCommand(const ParsedArgs &args, QCoreApplication &app) {
             app.quit();
         });
     }
+#endif
 
     printOut(QStringLiteral("Watching system theme for changes (Ctrl+C to stop)…"));
     syncNow(true);
     const int rc = app.exec();
 
+#ifdef _WIN32
+    ::SetConsoleCtrlHandler(handleWindowsCtrl, FALSE);
+    gWatchApp = nullptr;
+#else
     if (gSignalPipe[0] >= 0) {
         ::close(gSignalPipe[0]);
         ::close(gSignalPipe[1]);
         gSignalPipe[0] = gSignalPipe[1] = -1;
     }
+#endif
     return rc;
 }
 

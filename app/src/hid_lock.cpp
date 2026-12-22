@@ -5,18 +5,52 @@
 #include <QDir>
 #include <QStandardPaths>
 
-#include <cerrno>
 #include <chrono>
-#include <fcntl.h>
 #include <mutex>
-#include <sys/file.h>
 #include <thread>
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
+#include <cerrno>
+#include <fcntl.h>
+#include <sys/file.h>
 #include <unistd.h>
+#endif
 
 namespace g70 {
 
 namespace {
 
+#ifdef _WIN32
+struct ProcessLockState {
+    std::recursive_mutex mu;
+    HANDLE mutexHandle = nullptr;
+    int depth = 0;
+
+    bool ensureOpen() {
+        if (mutexHandle) return true;
+        mutexHandle = ::CreateMutexW(nullptr, FALSE, L"Local\\linux-keyboards-hid-lock");
+        return mutexHandle != nullptr;
+    }
+};
+
+ProcessLockState &lockState() {
+    static ProcessLockState state;
+    return state;
+}
+
+bool acquireWinMutex(HANDLE h, DWORD waitMs) {
+    const DWORD res = ::WaitForSingleObject(h, waitMs);
+    return res == WAIT_OBJECT_0 || res == WAIT_ABANDONED;
+}
+#else
 struct ProcessLockState {
     std::recursive_mutex mu;
     int fd = -1;
@@ -48,6 +82,7 @@ bool tryAcquireFlock(int fd) {
         return false;
     }
 }
+#endif
 
 }  // namespace
 
@@ -62,12 +97,20 @@ HidBusLock::HidBusLock(int timeoutMs) {
     }
 
     if (!st.ensureOpen()) {
-        // If we somehow cannot open a lock file, still keep in-process serialization.
         ++st.depth;
         locked_ = true;
         return;
     }
 
+#ifdef _WIN32
+    if (acquireWinMutex(st.mutexHandle, timeoutMs > 0 ? DWORD(timeoutMs) : 0)) {
+        ++st.depth;
+        locked_ = true;
+        return;
+    }
+    st.mu.unlock();
+    throw DeviceError("Keyboard HID device is busy in another linux-keyboards process");
+#else
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
     for (;;) {
         if (tryAcquireFlock(st.fd)) {
@@ -81,6 +124,7 @@ HidBusLock::HidBusLock(int timeoutMs) {
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
     }
+#endif
 }
 
 HidBusLock::HidBusLock(TryTag) {
@@ -99,11 +143,19 @@ HidBusLock::HidBusLock(TryTag) {
         return;
     }
 
+#ifdef _WIN32
+    if (acquireWinMutex(st.mutexHandle, 0)) {
+        ++st.depth;
+        locked_ = true;
+        return;
+    }
+#else
     if (tryAcquireFlock(st.fd)) {
         ++st.depth;
         locked_ = true;
         return;
     }
+#endif
 
     st.mu.unlock();
 }
@@ -136,8 +188,12 @@ void HidBusLock::unlock() {
     auto &st = lockState();
     if (st.depth > 0) {
         --st.depth;
-        if (st.depth == 0 && st.fd >= 0) {
-            ::flock(st.fd, LOCK_UN);
+        if (st.depth == 0) {
+#ifdef _WIN32
+            if (st.mutexHandle) ::ReleaseMutex(st.mutexHandle);
+#else
+            if (st.fd >= 0) ::flock(st.fd, LOCK_UN);
+#endif
         }
     }
     st.mu.unlock();

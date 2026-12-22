@@ -14,7 +14,9 @@
 
 #include <algorithm>
 #include <cmath>
+#ifndef _WIN32
 #include <unistd.h>
+#endif
 
 namespace g70 {
 
@@ -450,7 +452,11 @@ QString externalLightingStatePath() {
     } else {
         QDir().mkpath(dir);
     }
+#ifdef _WIN32
+    return dir + QStringLiteral("/linux-keyboards-lighting-state.json");
+#else
     return dir + QStringLiteral("/linux-keyboards-%1-lighting-state.json").arg(::getuid());
+#endif
 }
 
 void publishExternalLightingState(const AppliedLightingState &state) {

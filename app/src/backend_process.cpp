@@ -11,22 +11,37 @@
 #include <QStandardPaths>
 
 #include <cerrno>
+#include <chrono>
 #include <csignal>
 #include <cstddef>
 #include <cstdlib>
 #include <cstring>
+#include <thread>
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
 #include <fcntl.h>
+#include <poll.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#ifdef __linux__
 #include <linux/audit.h>
 #include <linux/filter.h>
 #include <linux/landlock.h>
 #include <linux/seccomp.h>
-#include <poll.h>
 #include <sys/prctl.h>
 #include <sys/socket.h>
 #include <sys/syscall.h>
-#include <sys/types.h>
-#include <sys/wait.h>
-#include <unistd.h>
+#endif
+#endif
 
 namespace g70 {
 
@@ -34,6 +49,7 @@ namespace {
 
 constexpr int kExpectedProtocolVersion = 1;
 
+#ifdef __linux__
 // Kernel-level driver sandbox applied in the child right before execv():
 //   1. PR_SET_NO_NEW_PRIVS (blocks setuid / privilege escalation)
 //   2. Landlock LSM (Linux 5.13+): restricts filesystem access to system libs,
@@ -118,12 +134,17 @@ void applyDriverSandbox(const std::string &exePath,
 #endif
 
     // --- 2. Seccomp-BPF: block IPv4 (AF_INET) and IPv6 (AF_INET6) sockets ---
-#if defined(__x86_64__) && defined(SYS_socket)
+#if (defined(__x86_64__) || defined(__aarch64__)) && defined(SYS_socket)
     {
+#if defined(__aarch64__)
+        constexpr uint32_t kHostAuditArch = AUDIT_ARCH_AARCH64;
+#else
+        constexpr uint32_t kHostAuditArch = AUDIT_ARCH_X86_64;
+#endif
         struct sock_filter filter[] = {
-            // Verify architecture is x86_64
+            // Verify host architecture
             BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, arch)),
-            BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, AUDIT_ARCH_X86_64, 1, 0),
+            BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, kHostAuditArch, 1, 0),
             BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
             // Check syscall number == SYS_socket
             BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, nr)),
@@ -142,6 +163,7 @@ void applyDriverSandbox(const std::string &exePath,
     }
 #endif
 }
+#endif  // __linux__
 
 // Drop entries under `prefix` from a colon-separated LD_LIBRARY_PATH value.
 std::string filterLdLibraryPath(const std::string &ldPath, const std::string &prefix) {
@@ -226,7 +248,11 @@ DeviceInfo parseDeviceInfo(const QJsonObject &o, const std::string &fallbackBack
 QString ProcessBackend::findDriverBinary(const std::string &backend) {
     const QString name = QString::fromStdString(backend).trimmed().toLower();
     if (name.isEmpty()) return {};
+#ifdef _WIN32
+    const QString exeName = QStringLiteral("lk-driver-") + name + QStringLiteral(".exe");
+#else
     const QString exeName = QStringLiteral("lk-driver-") + name;
+#endif
 
     for (const QString &dir : driverSearchDirs()) {
         const QString direct = dir + QLatin1Char('/') + exeName;
@@ -258,6 +284,19 @@ DeviceInfo ProcessBackend::info() const {
 }
 
 void ProcessBackend::stopProcess() {
+#ifdef _WIN32
+    if (writeHandle_) { ::CloseHandle(static_cast<HANDLE>(writeHandle_)); writeHandle_ = nullptr; }
+    if (readHandle_) { ::CloseHandle(static_cast<HANDLE>(readHandle_)); readHandle_ = nullptr; }
+    if (procHandle_) {
+        HANDLE h = static_cast<HANDLE>(procHandle_);
+        if (::WaitForSingleObject(h, 120) == WAIT_TIMEOUT) {
+            ::TerminateProcess(h, 1);
+            ::WaitForSingleObject(h, 200);
+        }
+        ::CloseHandle(h);
+        procHandle_ = nullptr;
+    }
+#else
     if (writeFd_ >= 0) { ::close(writeFd_); writeFd_ = -1; }
     if (readFd_ >= 0) { ::close(readFd_); readFd_ = -1; }
     if (pid_ > 0) {
@@ -273,15 +312,26 @@ void ProcessBackend::stopProcess() {
             pid_ = -1;
         }
     }
+#endif
     readBuf_.clear();
 }
 
 bool ProcessBackend::ensureRunning() {
+#ifdef _WIN32
+    if (procHandle_) {
+        DWORD code = 0;
+        if (::GetExitCodeProcess(static_cast<HANDLE>(procHandle_), &code) && code == STILL_ACTIVE) {
+            return true;
+        }
+        stopProcess();
+    }
+#else
     if (pid_ > 0) {
         int st = 0;
         if (::waitpid(pid_, &st, WNOHANG) == 0) return true;
         stopProcess();
     }
+#endif
 
     binaryPath_ = findDriverBinary(backendName_);
     if (binaryPath_.isEmpty()) return false;
@@ -295,6 +345,56 @@ bool ProcessBackend::ensureRunning() {
         }
     }
 
+#ifdef _WIN32
+    SECURITY_ATTRIBUTES sa{};
+    sa.nLength = sizeof(sa);
+    sa.bInheritHandle = TRUE;
+
+    HANDLE childInRd = nullptr, childInWr = nullptr;
+    HANDLE childOutRd = nullptr, childOutWr = nullptr;
+    if (!::CreatePipe(&childInRd, &childInWr, &sa, 0)) return false;
+    if (!::CreatePipe(&childOutRd, &childOutWr, &sa, 0)) {
+        ::CloseHandle(childInRd); ::CloseHandle(childInWr);
+        return false;
+    }
+    ::SetHandleInformation(childInWr, HANDLE_FLAG_INHERIT, 0);
+    ::SetHandleInformation(childOutRd, HANDLE_FLAG_INHERIT, 0);
+
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdInput = childInRd;
+    si.hStdOutput = childOutWr;
+    si.hStdError = ::GetStdHandle(STD_ERROR_HANDLE);
+
+    PROCESS_INFORMATION pi{};
+    const QString nativeExe = QDir::toNativeSeparators(binaryPath_);
+    std::wstring cmdLine = L"\"" + nativeExe.toStdWString() + L"\"";
+    const BOOL ok = ::CreateProcessW(
+        nativeExe.toStdWString().c_str(),
+        cmdLine.data(),
+        nullptr,
+        nullptr,
+        TRUE,
+        CREATE_NO_WINDOW,
+        nullptr,
+        nullptr,
+        &si,
+        &pi);
+
+    ::CloseHandle(childInRd);
+    ::CloseHandle(childOutWr);
+    if (!ok) {
+        ::CloseHandle(childInWr);
+        ::CloseHandle(childOutRd);
+        return false;
+    }
+    ::CloseHandle(pi.hThread);
+    procHandle_ = pi.hProcess;
+    writeHandle_ = childInWr;
+    readHandle_ = childOutRd;
+    readBuf_.clear();
+#else
     std::vector<std::string> sandboxPresetDirs;
     if (!presetDir_.isEmpty()) sandboxPresetDirs.push_back(presetDir_.toStdString());
     for (const QString &r : presetsRoots_) {
@@ -323,8 +423,6 @@ bool ProcessBackend::ensureRunning() {
         ::close(inPipe[0]); ::close(inPipe[1]);
         ::close(outPipe[0]); ::close(outPipe[1]);
 
-        // Inside an AppImage, strip APPDIR entries from LD_LIBRARY_PATH so standalone
-        // driver binaries use the host system libraries cleanly.
         if (const char *appDir = std::getenv("APPDIR"); appDir && *appDir) {
             if (const char *ld = std::getenv("LD_LIBRARY_PATH"); ld && *ld) {
                 const std::string filtered = filterLdLibraryPath(ld, appDir);
@@ -333,7 +431,9 @@ bool ProcessBackend::ensureRunning() {
             }
         }
 
+#ifdef __linux__
         applyDriverSandbox(exeUtf8, sandboxPresetDirs);
+#endif
 
         char *const argv[] = {const_cast<char *>(exeUtf8.c_str()), nullptr};
         ::execv(exeUtf8.c_str(), argv);
@@ -346,6 +446,7 @@ bool ProcessBackend::ensureRunning() {
     writeFd_ = inPipe[1];
     readFd_ = outPipe[0];
     readBuf_.clear();
+#endif
 
     // Handshake & protocol version check
     try {
@@ -368,9 +469,15 @@ std::unique_lock<std::mutex> ProcessBackend::lockRunning() {
 }
 
 QJsonValue ProcessBackend::call(const QString &method, const QJsonObject &params, int timeoutMs) {
+#ifdef _WIN32
+    if (!writeHandle_ || !readHandle_) {
+        throw DeviceError("Driver process is not running");
+    }
+#else
     if (writeFd_ < 0 || readFd_ < 0) {
         throw DeviceError("Driver process is not running");
     }
+#endif
 
     HidBusLock busLock;
 
@@ -383,16 +490,66 @@ QJsonValue ProcessBackend::call(const QString &method, const QJsonObject &params
     line.append('\n');
 
     const char *ptr = line.constData();
-    ssize_t rem = line.size();
+    size_t rem = size_t(line.size());
+#ifdef _WIN32
     while (rem > 0) {
-        const ssize_t n = ::write(writeFd_, ptr, size_t(rem));
+        DWORD written = 0;
+        if (!::WriteFile(static_cast<HANDLE>(writeHandle_), ptr, DWORD(rem), &written, nullptr) || written == 0) {
+            stopProcess();
+            throw DeviceError("Lost connection to driver process");
+        }
+        ptr += written;
+        rem -= written;
+    }
+
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
+    while (true) {
+        const size_t nl = readBuf_.find('\n');
+        if (nl != std::string::npos) {
+            std::string respLine = readBuf_.substr(0, nl);
+            readBuf_.erase(0, nl + 1);
+            if (!respLine.empty() && respLine.back() == '\r') respLine.pop_back();
+            const QJsonDocument doc = QJsonDocument::fromJson(
+                QByteArray::fromRawData(respLine.data(), int(respLine.size())));
+            if (!doc.isObject()) throw DeviceError("Malformed JSON from driver process");
+            const QJsonObject obj = doc.object();
+            if (obj.contains(QStringLiteral("error"))) {
+                throw DeviceError(obj.value(QStringLiteral("error")).toString().toStdString());
+            }
+            return obj.value(QStringLiteral("result"));
+        }
+
+        DWORD avail = 0;
+        if (!::PeekNamedPipe(static_cast<HANDLE>(readHandle_), nullptr, 0, nullptr, &avail, nullptr)) {
+            stopProcess();
+            throw DeviceError("Driver process exited unexpectedly");
+        }
+        if (avail > 0) {
+            char tmp[4096];
+            DWORD toRead = avail < sizeof(tmp) ? avail : DWORD(sizeof(tmp));
+            DWORD got = 0;
+            if (!::ReadFile(static_cast<HANDLE>(readHandle_), tmp, toRead, &got, nullptr) || got == 0) {
+                stopProcess();
+                throw DeviceError("Driver process exited unexpectedly");
+            }
+            readBuf_.append(tmp, size_t(got));
+            continue;
+        }
+        if (std::chrono::steady_clock::now() >= deadline) {
+            throw DeviceError("Driver request timed out (" + method.toStdString() + ")");
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+#else
+    while (rem > 0) {
+        const ssize_t n = ::write(writeFd_, ptr, rem);
         if (n < 0) {
             if (errno == EINTR) continue;
             stopProcess();
             throw DeviceError("Lost connection to driver process");
         }
         ptr += n;
-        rem -= n;
+        rem -= size_t(n);
     }
 
     // Read newline-terminated JSON response
@@ -401,6 +558,7 @@ QJsonValue ProcessBackend::call(const QString &method, const QJsonObject &params
         if (nl != std::string::npos) {
             std::string respLine = readBuf_.substr(0, nl);
             readBuf_.erase(0, nl + 1);
+            if (!respLine.empty() && respLine.back() == '\r') respLine.pop_back();
             const QJsonDocument doc = QJsonDocument::fromJson(
                 QByteArray::fromRawData(respLine.data(), int(respLine.size())));
             if (!doc.isObject()) throw DeviceError("Malformed JSON from driver process");
@@ -431,6 +589,7 @@ QJsonValue ProcessBackend::call(const QString &method, const QJsonObject &params
         }
         readBuf_.append(tmp, size_t(n));
     }
+#endif
 }
 
 void ProcessBackend::refreshStaticMetadata() {

@@ -305,6 +305,56 @@ QString DefinitionFetcher::fetchRemotePreset(const std::string &deviceId,
 
 namespace {
 
+QString hostDriverArchKey() {
+#if defined(_WIN32)
+#if defined(_M_ARM64) || defined(__aarch64__)
+    return QStringLiteral("windows-arm64");
+#else
+    return QStringLiteral("windows-x86_64");
+#endif
+#elif defined(__APPLE__)
+#if defined(__aarch64__) || defined(__arm64__)
+    return QStringLiteral("macos-arm64");
+#else
+    return QStringLiteral("macos-x86_64");
+#endif
+#elif defined(__aarch64__) || defined(_M_ARM64)
+    return QStringLiteral("linux-aarch64");
+#elif defined(__x86_64__) || defined(_M_X64)
+    return QStringLiteral("linux-x86_64");
+#else
+    return {};
+#endif
+}
+
+bool matchesHostBinaryHeader(const QByteArray &data) {
+#if defined(_WIN32)
+    return data.size() >= 64 && data[0] == 'M' && data[1] == 'Z';
+#elif defined(__APPLE__)
+    if (data.size() < 4) return false;
+    const uint32_t magic = (uint32_t(uint8_t(data[0])) << 24) |
+                           (uint32_t(uint8_t(data[1])) << 16) |
+                           (uint32_t(uint8_t(data[2])) << 8) |
+                           uint32_t(uint8_t(data[3]));
+    return magic == 0xFEEDFACFu || magic == 0xCFFAEDFEu || magic == 0xCAFEBABEu || magic == 0xBEBAFECAu;
+#else
+    if (data.size() < 64 ||
+        data[0] != 0x7f || data[1] != 'E' || data[2] != 'L' || data[3] != 'F' ||
+        uint8_t(data[4]) != 2) {
+        return false;
+    }
+    const uint16_t machine = uint16_t(uint8_t(data[18])) | (uint16_t(uint8_t(data[19])) << 8);
+#if defined(__aarch64__) || defined(_M_ARM64)
+    return machine == 0x00B7;  // EM_AARCH64
+#elif defined(__x86_64__) || defined(_M_X64)
+    return machine == 0x003E;  // EM_X86_64
+#else
+    (void)machine;
+    return false;
+#endif
+#endif
+}
+
 // Derive https://github.com/<owner>/<repo>/releases/download/drivers/drivers.json
 // from https://raw.githubusercontent.com/<owner>/<repo>/<branch>
 QString deriveDriversManifestUrl(const QString &repoRawBaseUrl) {
@@ -354,7 +404,9 @@ DriverReleaseInfo DefinitionFetcher::fetchDriverInfo(const QString &backend,
     const QJsonObject root = QJsonDocument::fromJson(body).object();
     const int protoVer = root.value(QStringLiteral("protocolVersion")).toInt(0);
     const QJsonObject drvObj = root.value(QStringLiteral("drivers")).toObject().value(key).toObject();
-    const QJsonObject archObj = drvObj.value(QStringLiteral("linux-x86_64")).toObject();
+    const QString archKey = hostDriverArchKey();
+    if (archKey.isEmpty()) return {};
+    const QJsonObject archObj = drvObj.value(archKey).toObject();
     if (archObj.isEmpty()) return {};
 
     DriverReleaseInfo info;
@@ -399,11 +451,9 @@ QString DefinitionFetcher::downloadDriverBinary(const DriverReleaseInfo &info,
         return {};
     }
 
-    // Basic ELF64 x86_64 header sanity check before trusting the payload
-    if (data.size() < 64 ||
-        data[0] != 0x7f || data[1] != 'E' || data[2] != 'L' || data[3] != 'F' ||
-        uint8_t(data[4]) != 2 || uint8_t(data[18]) != 0x3E || uint8_t(data[19]) != 0x00) {
-        if (errorOut) *errorOut = QStringLiteral("Downloaded file is not a valid Linux x86_64 ELF binary");
+    // Basic host-architecture executable header sanity check before trusting the payload
+    if (!matchesHostBinaryHeader(data)) {
+        if (errorOut) *errorOut = QStringLiteral("Downloaded file is not a valid %1 executable").arg(hostDriverArchKey());
         return {};
     }
 
@@ -417,7 +467,11 @@ QString DefinitionFetcher::downloadDriverBinary(const DriverReleaseInfo &info,
         return {};
     }
 
+#ifdef _WIN32
+    const QString destPath = cachedDriversDir() + QStringLiteral("/lk-driver-") + info.backend + QStringLiteral(".exe");
+#else
     const QString destPath = cachedDriversDir() + QStringLiteral("/lk-driver-") + info.backend;
+#endif
     if (!writeAtomically(destPath, data)) {
         if (errorOut) *errorOut = QStringLiteral("Failed to write driver binary to %1").arg(destPath);
         return {};

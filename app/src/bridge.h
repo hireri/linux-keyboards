@@ -32,7 +32,9 @@
 #include "backend_process.h"
 #include "backend_via.h"
 #include "definition_fetcher.h"
+#include "effect_preview.h"
 #include "keyboard_device.h"
+#include "preset_lab.h"
 #include "system_palette.h"
 
 class Bridge;
@@ -363,10 +365,6 @@ private:
     void updateThemeSyncWatcher();
     void onSystemThemeFilesChanged();
     void pollExternalLightingState();
-    QString profilesFilePath() const;
-    QString sessionFilePath() const;
-    bool readProfilesFile(QJsonObject &out) const;
-    void writeProfilesFile(const QJsonObject &root) const;
     QJsonArray colorHexArray() const;
     void applyProbeResult(g70::KeyboardBackend *found, const g70::DeviceInfo &inf);
     void handleNoDevice();
@@ -378,15 +376,9 @@ private:
     void housekeeping();
     void snapshotPrev();
     void rebuildLut();
-    QImage buildLightmap(const QImage &lut) const;
     void renderEffectFrame();
     QString hexOf(g70::Rgb c) const;
     bool fromHex(const QString &hex, g70::Rgb &out) const;
-
-    struct KeyPos {
-        int slot;
-        double nx, ny;
-    };
 
     std::unique_ptr<g70::ViaBackend> via_;
     std::map<std::string, std::unique_ptr<g70::ProcessBackend>> processBackends_;
@@ -402,7 +394,7 @@ private:
 
     std::vector<g70::Rgb> keyColors_;
     std::vector<int> keySlots_;
-    std::vector<KeyPos> keyPos_;
+    std::vector<g70::PreviewKeyPos> keyPos_;
     std::vector<std::array<double, 4>> keyRects_;
     QImage lut_, lutPrev_, previewLut_;
     QImage lightmap_, lightmapPrev_, previewLightmap_;
@@ -434,9 +426,7 @@ private:
     QTimer externalStateTimer_;
     qint64 lastExternalStateTs_ = 0;
     QFileSystemWatcher presetsWatcher_;
-    QProcess *buildProc_ = nullptr;
-    QString buildingDeviceId_;
-    QString buildingPresetDir_;
+    g70::PresetLabService presetLab_;
 
     // Effect preview state
     bool previewActive_ = false;
