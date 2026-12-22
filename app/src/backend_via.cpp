@@ -13,7 +13,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
-#include <hidapi/hidapi.h>
+#include <hidapi.h>
 
 namespace g70 {
 

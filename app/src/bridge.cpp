@@ -26,7 +26,7 @@
 #include <cmath>
 #include <cstdio>
 #include <set>
-#include <hidapi/hidapi.h>
+#include <hidapi.h>
 
 namespace {
 

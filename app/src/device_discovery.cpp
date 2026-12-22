@@ -12,7 +12,7 @@
 #include <QJsonObject>
 #include <QSettings>
 #include <QUrl>
-#include <hidapi/hidapi.h>
+#include <hidapi.h>
 
 #include <map>
 #include <set>

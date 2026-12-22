@@ -753,7 +753,11 @@ std::vector<double> ProcessBackend::pollLiveTravel() {
 
 void ProcessBackend::stopLiveTravel() {
     std::lock_guard<std::mutex> lk(rpcMu_);
+#ifdef _WIN32
+    if (!procHandle_) return;
+#else
     if (pid_ <= 0) return;
+#endif
     try { call(QStringLiteral("stop_live_travel"), {}, 1000); } catch (...) {}
 }
 
