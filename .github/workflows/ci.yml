@@ -68,10 +68,13 @@ jobs:
       - name: Configure & Build
         shell: pwsh
         run: |
-          cmake -S app -B app/build -G "Visual Studio 17 2022" -A x64 `
+          $ErrorActionPreference = "Stop"
+          cmake -S app -B app/build -A x64 `
             -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" `
             -DCMAKE_PREFIX_PATH="$env:Qt6_DIR"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cmake --build app/build --config Release --parallel
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
   build-macos:
     runs-on: macos-latest
