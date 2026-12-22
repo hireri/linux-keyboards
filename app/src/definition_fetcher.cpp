@@ -12,6 +12,7 @@
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QNetworkRequest>
+#include <QSettings>
 #include <QStandardPaths>
 #include <QTimer>
 #include <QUrl>
@@ -325,9 +326,26 @@ QString DefinitionFetcher::downloadDriverBinary(const DriverReleaseInfo &info, Q
         return {};
     }
 
+    // Origin guardrail: only allow HTTPS downloads from github.com/*/releases/download/drivers/
+    const QUrl dlUrl(info.url);
+    if (dlUrl.scheme() != QLatin1String("https") ||
+        dlUrl.host() != QLatin1String("github.com") ||
+        !dlUrl.path().contains(QLatin1String("/releases/download/drivers/lk-driver-"))) {
+        if (errorOut) *errorOut = QStringLiteral("Rejected untrusted driver download URL: %1").arg(info.url);
+        return {};
+    }
+
     QByteArray data;
     if (!httpGet(info.url, data, 20000)) {
         if (errorOut) *errorOut = QStringLiteral("Failed to download driver from %1").arg(info.url);
+        return {};
+    }
+
+    // Basic ELF64 x86_64 header sanity check before trusting the payload
+    if (data.size() < 64 ||
+        data[0] != 0x7f || data[1] != 'E' || data[2] != 'L' || data[3] != 'F' ||
+        uint8_t(data[4]) != 2 || uint8_t(data[18]) != 0x3E || uint8_t(data[19]) != 0x00) {
+        if (errorOut) *errorOut = QStringLiteral("Downloaded file is not a valid Linux x86_64 ELF binary");
         return {};
     }
 
@@ -350,7 +368,22 @@ QString DefinitionFetcher::downloadDriverBinary(const DriverReleaseInfo &info, Q
         QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner |
         QFileDevice::ReadGroup | QFileDevice::ExeGroup |
         QFileDevice::ReadOther | QFileDevice::ExeOther);
+
+    // Record user-approved SHA-256 so ProcessBackend re-verifies before every launch
+    QSettings().setValue(QStringLiteral("drivers/approvedSha256/") + info.backend, actualSha);
     return destPath;
+}
+
+bool DefinitionFetcher::verifyApprovedDriver(const QString &backend, const QString &binaryPath) {
+    const QString key = backend.trimmed().toLower();
+    const QString expected = QSettings().value(QStringLiteral("drivers/approvedSha256/") + key).toString().trimmed().toLower();
+    if (expected.size() != 64) return false;
+    QFile f(binaryPath);
+    if (!f.open(QIODevice::ReadOnly)) return false;
+    QCryptographicHash hasher(QCryptographicHash::Sha256);
+    if (!hasher.addData(&f)) return false;
+    const QString actual = QString::fromLatin1(hasher.result().toHex()).toLower();
+    return actual == expected;
 }
 
 }  // namespace g70

@@ -48,9 +48,12 @@ public:
                                              const QString &repoRawBaseUrl,
                                              bool forceRefresh = false);
 
-    // Downloads a driver binary, verifies its SHA-256 against info.sha256, chmods +x,
-    // and installs it into cachedDriversDir()/lk-driver-<backend>.
+    // Downloads a driver binary, verifies HTTPS origin, ELF64 x86_64 header, and SHA-256
+    // against info.sha256, records the approved hash, chmods +x, and installs into cachedDriversDir().
     static QString downloadDriverBinary(const DriverReleaseInfo &info, QString *errorOut = nullptr);
+
+    // Re-verifies a cached driver binary's SHA-256 against the user-approved hash stored in QSettings.
+    static bool verifyApprovedDriver(const QString &backend, const QString &binaryPath);
 };
 
 }  // namespace g70

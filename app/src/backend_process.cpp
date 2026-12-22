@@ -11,10 +11,18 @@
 
 #include <cerrno>
 #include <csignal>
+#include <cstddef>
 #include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
+#include <linux/audit.h>
+#include <linux/filter.h>
+#include <linux/landlock.h>
+#include <linux/seccomp.h>
 #include <poll.h>
+#include <sys/prctl.h>
+#include <sys/socket.h>
+#include <sys/syscall.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -24,6 +32,115 @@ namespace g70 {
 namespace {
 
 constexpr int kExpectedProtocolVersion = 1;
+
+// Kernel-level driver sandbox applied in the child right before execv():
+//   1. PR_SET_NO_NEW_PRIVS (blocks setuid / privilege escalation)
+//   2. Landlock LSM (Linux 5.13+): restricts filesystem access to system libs,
+//      /sys, /run/udev, /dev (for hidraw), the driver binary dir, and preset dirs.
+//      Blocks all access to $HOME (~/.ssh, browser profiles, personal files).
+//   3. Seccomp-BPF: denies socket(AF_INET, ...) and socket(AF_INET6, ...) with EPERM
+//      so a driver process can never open IPv4/IPv6 network connections.
+void applyDriverSandbox(const std::string &exePath,
+                        const std::vector<std::string> &presetDirs) {
+    ::prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
+
+    // --- 1. Landlock filesystem sandbox (ABI v1: Linux 5.13+) ---
+#ifdef SYS_landlock_create_ruleset
+    {
+        const long abi = ::syscall(SYS_landlock_create_ruleset, nullptr, 0, LANDLOCK_CREATE_RULESET_VERSION);
+        if (abi >= 1) {
+            constexpr uint64_t kHandledFs =
+                LANDLOCK_ACCESS_FS_EXECUTE |
+                LANDLOCK_ACCESS_FS_WRITE_FILE |
+                LANDLOCK_ACCESS_FS_READ_FILE |
+                LANDLOCK_ACCESS_FS_READ_DIR |
+                LANDLOCK_ACCESS_FS_REMOVE_DIR |
+                LANDLOCK_ACCESS_FS_REMOVE_FILE |
+                LANDLOCK_ACCESS_FS_MAKE_CHAR |
+                LANDLOCK_ACCESS_FS_MAKE_DIR |
+                LANDLOCK_ACCESS_FS_MAKE_REG |
+                LANDLOCK_ACCESS_FS_MAKE_SOCK |
+                LANDLOCK_ACCESS_FS_MAKE_FIFO |
+                LANDLOCK_ACCESS_FS_MAKE_BLOCK |
+                LANDLOCK_ACCESS_FS_MAKE_SYM;
+
+            landlock_ruleset_attr attr{};
+            attr.handled_access_fs = kHandledFs;
+            const int rulesetFd = int(::syscall(SYS_landlock_create_ruleset, &attr, sizeof(attr), 0));
+            if (rulesetFd >= 0) {
+                auto addPath = [&](const char *path, uint64_t access) {
+                    const int fd = ::open(path, O_PATH | O_CLOEXEC);
+                    if (fd < 0) return;
+                    landlock_path_beneath_attr rule{};
+                    rule.allowed_access = access;
+                    rule.parent_fd = fd;
+                    ::syscall(SYS_landlock_add_rule, rulesetFd, LANDLOCK_RULE_PATH_BENEATH, &rule, 0);
+                    ::close(fd);
+                };
+
+                constexpr uint64_t kRoExec =
+                    LANDLOCK_ACCESS_FS_EXECUTE | LANDLOCK_ACCESS_FS_READ_FILE | LANDLOCK_ACCESS_FS_READ_DIR;
+                constexpr uint64_t kRo =
+                    LANDLOCK_ACCESS_FS_READ_FILE | LANDLOCK_ACCESS_FS_READ_DIR;
+                constexpr uint64_t kDevRw =
+                    LANDLOCK_ACCESS_FS_READ_FILE | LANDLOCK_ACCESS_FS_WRITE_FILE | LANDLOCK_ACCESS_FS_READ_DIR;
+
+                // System runtime & HID enumeration paths
+                addPath("/usr", kRoExec);
+                addPath("/lib", kRoExec);
+                addPath("/lib64", kRoExec);
+                addPath("/etc/ld.so.cache", LANDLOCK_ACCESS_FS_READ_FILE);
+                addPath("/etc/ld.so.preload", LANDLOCK_ACCESS_FS_READ_FILE);
+                addPath("/sys", kRo);
+                addPath("/run/udev", kRo);
+                addPath("/proc/self", kRo);
+                addPath("/dev", kDevRw);
+
+                // Driver binary itself + its directory
+                const size_t slash = exePath.rfind('/');
+                if (slash != std::string::npos && slash > 0) {
+                    const std::string parent = exePath.substr(0, slash);
+                    addPath(parent.c_str(), kRoExec);
+                }
+                addPath(exePath.c_str(), LANDLOCK_ACCESS_FS_EXECUTE | LANDLOCK_ACCESS_FS_READ_FILE);
+
+                // Preset directories (manifest.json / layout.json)
+                for (const std::string &p : presetDirs) {
+                    if (!p.empty()) addPath(p.c_str(), kRo);
+                }
+
+                ::syscall(SYS_landlock_restrict_self, rulesetFd, 0);
+                ::close(rulesetFd);
+            }
+        }
+    }
+#endif
+
+    // --- 2. Seccomp-BPF: block IPv4 (AF_INET) and IPv6 (AF_INET6) sockets ---
+#if defined(__x86_64__) && defined(SYS_socket)
+    {
+        struct sock_filter filter[] = {
+            // Verify architecture is x86_64
+            BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, arch)),
+            BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, AUDIT_ARCH_X86_64, 1, 0),
+            BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+            // Check syscall number == SYS_socket
+            BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, nr)),
+            BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_socket, 0, 4),
+            // Load arg0 (domain)
+            BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, args[0])),
+            BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, AF_INET, 1, 0),
+            BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, AF_INET6, 0, 1),
+            BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | (EPERM & SECCOMP_RET_DATA)),
+            BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+        };
+        struct sock_fprog prog{};
+        prog.len = static_cast<unsigned short>(sizeof(filter) / sizeof(filter[0]));
+        prog.filter = filter;
+        ::prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &prog);
+    }
+#endif
+}
 
 QStringList driverSearchDirs() {
     QStringList dirs;
@@ -143,6 +260,21 @@ bool ProcessBackend::ensureRunning() {
     binaryPath_ = findDriverBinary(backendName_);
     if (binaryPath_.isEmpty()) return false;
 
+    // Launch-time integrity check: if running a downloaded driver from cachedDriversDir(),
+    // re-verify its SHA-256 against the user-approved hash before spawning it.
+    const QString cachedDir = DefinitionFetcher::cachedDriversDir();
+    if (binaryPath_.startsWith(cachedDir + QLatin1Char('/'))) {
+        if (!DefinitionFetcher::verifyApprovedDriver(QString::fromStdString(backendName_), binaryPath_)) {
+            return false;
+        }
+    }
+
+    std::vector<std::string> sandboxPresetDirs;
+    if (!presetDir_.isEmpty()) sandboxPresetDirs.push_back(presetDir_.toStdString());
+    for (const QString &r : presetsRoots_) {
+        if (!r.isEmpty()) sandboxPresetDirs.push_back(r.toStdString());
+    }
+
     int inPipe[2] = {-1, -1};
     int outPipe[2] = {-1, -1};
     if (::pipe(inPipe) != 0) return false;
@@ -186,6 +318,8 @@ bool ProcessBackend::ensureRunning() {
                 else ::setenv("LD_LIBRARY_PATH", filtered.c_str(), 1);
             }
         }
+
+        applyDriverSandbox(exeUtf8, sandboxPresetDirs);
 
         char *const argv[] = {const_cast<char *>(exeUtf8.c_str()), nullptr};
         ::execv(exeUtf8.c_str(), argv);
