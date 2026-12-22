@@ -41,6 +41,7 @@ APP_DIR="${HOME}/.local/share/applications"
 ICON_SVG_DIR="${HOME}/.local/share/icons/hicolor/scalable/apps"
 ICON_PNG_DIR="${HOME}/.local/share/icons/hicolor/256x256/apps"
 UDEV_DEST="/etc/udev/rules.d/70-linux-keyboards.rules"
+DESKTOP_DEST="${APP_DIR}/org.linuxkeyboards.LinuxKeyboards.desktop"
 
 refresh_desktop_caches() {
     if command -v update-desktop-database >/dev/null 2>&1; then
@@ -51,9 +52,16 @@ refresh_desktop_caches() {
     fi
 }
 
+install_desktop_entry() {
+    local source_path="$1"
+    install -Dm644 "${source_path}" "${DESKTOP_DEST}"
+    # Point desktop entry at ~/.local/bin/linux-keyboards so launchers find it even if PATH omits ~/.local/bin
+    sed -i "s|^Exec=linux-keyboards|Exec=${BIN_DIR}/linux-keyboards|" "${DESKTOP_DEST}"
+}
+
 if [[ "${UNINSTALL}" -eq 1 ]]; then
     rm -f "${BIN_DIR}/linux-keyboards" \
-          "${APP_DIR}/org.linuxkeyboards.LinuxKeyboards.desktop" \
+          "${DESKTOP_DEST}" \
           "${ICON_SVG_DIR}/org.linuxkeyboards.LinuxKeyboards.svg" \
           "${ICON_PNG_DIR}/org.linuxkeyboards.LinuxKeyboards.png"
     refresh_desktop_caches
@@ -65,30 +73,31 @@ if [[ "${UNINSTALL}" -eq 1 ]]; then
 fi
 
 install_udev_rule() {
-    local rule_src="$1"
+    local rule_source="$1"
     if [[ "${INSTALL_UDEV}" -ne 1 ]]; then
         return
     fi
-    if [[ -f "${UDEV_DEST}" ]] && cmp -s "${rule_src}" "${UDEV_DEST}"; then
+    if [[ -f "${UDEV_DEST}" ]] && cmp -s "${rule_source}" "${UDEV_DEST}"; then
         echo "udev rule already up to date at ${UDEV_DEST}."
         return
     fi
     if command -v sudo >/dev/null 2>&1; then
         echo "Installing udev rule to ${UDEV_DEST} (for non-root USB access)..."
-        if sudo install -Dm644 "${rule_src}" "${UDEV_DEST}"; then
+        if sudo install -Dm644 "${rule_source}" "${UDEV_DEST}"; then
             sudo udevadm control --reload-rules 2>/dev/null || true
             sudo udevadm trigger 2>/dev/null || true
         else
             echo "Skipped udev rule install. You can install it manually later:"
-            echo "  sudo install -Dm644 '${rule_src}' '${UDEV_DEST}' && sudo udevadm control --reload-rules && sudo udevadm trigger"
+            echo "  sudo install -Dm644 '${rule_source}' '${UDEV_DEST}' && sudo udevadm control --reload-rules && sudo udevadm trigger"
         fi
     else
         echo "sudo not found; install udev rule as root:"
-        echo "  install -Dm644 '${rule_src}' '${UDEV_DEST}' && udevadm control --reload-rules && udevadm trigger"
+        echo "  install -Dm644 '${rule_source}' '${UDEV_DEST}' && udevadm control --reload-rules && udevadm trigger"
     fi
 }
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd || true)"
+# Install from the checkout when asked explicitly, or implicitly when running from a checkout with a built binary.
 if [[ "${USE_LOCAL}" -eq 1 ]] || { [[ -z "${TAG}" ]] && [[ -f "${SCRIPT_DIR}/app/CMakeLists.txt" ]] && [[ -x "${SCRIPT_DIR}/app/build/linux-keyboards" ]]; }; then
     if [[ ! -f "${SCRIPT_DIR}/app/CMakeLists.txt" ]]; then
         echo "--local must be run from a Linux Keyboards repository checkout." >&2
@@ -100,30 +109,26 @@ if [[ "${USE_LOCAL}" -eq 1 ]] || { [[ -z "${TAG}" ]] && [[ -f "${SCRIPT_DIR}/app
         cmake --build "${SCRIPT_DIR}/app/build" -j"$(nproc)"
     fi
     install -Dm755 "${SCRIPT_DIR}/app/build/linux-keyboards" "${BIN_DIR}/linux-keyboards"
-    install -Dm644 "${SCRIPT_DIR}/app/resources/packaging/org.linuxkeyboards.LinuxKeyboards.desktop" \
-        "${APP_DIR}/org.linuxkeyboards.LinuxKeyboards.desktop"
+    install_desktop_entry "${SCRIPT_DIR}/app/resources/packaging/org.linuxkeyboards.LinuxKeyboards.desktop"
     install -Dm644 "${SCRIPT_DIR}/app/resources/icons/org.linuxkeyboards.LinuxKeyboards.svg" \
         "${ICON_SVG_DIR}/org.linuxkeyboards.LinuxKeyboards.svg"
     install -Dm644 "${SCRIPT_DIR}/app/resources/icons/org.linuxkeyboards.LinuxKeyboards.png" \
         "${ICON_PNG_DIR}/org.linuxkeyboards.LinuxKeyboards.png"
-    # Point desktop entry at ~/.local/bin/linux-keyboards so launchers find it even if PATH omits ~/.local/bin
-    sed -i "s|^Exec=linux-keyboards|Exec=${BIN_DIR}/linux-keyboards|" \
-        "${APP_DIR}/org.linuxkeyboards.LinuxKeyboards.desktop"
     refresh_desktop_caches
     install_udev_rule "${SCRIPT_DIR}/app/resources/packaging/70-linux-keyboards.rules"
 else
-    TMP="$(mktemp -d)"
-    trap 'rm -rf "${TMP}"' EXIT
+    WORK_DIR="$(mktemp -d)"
+    trap 'rm -rf "${WORK_DIR}"' EXIT
 
     download_tarball() {
-        local t="$1"
+        local release_tag="$1"
         local url
-        if [[ "${t}" == "latest" ]]; then
+        if [[ "${release_tag}" == "latest" ]]; then
             url="https://github.com/${REPO}/releases/latest/download/linux-keyboards-linux-x86_64.tar.gz"
         else
-            url="https://github.com/${REPO}/releases/download/${t}/linux-keyboards-${t}-linux-x86_64.tar.gz"
+            url="https://github.com/${REPO}/releases/download/${release_tag}/linux-keyboards-${release_tag}-linux-x86_64.tar.gz"
         fi
-        curl -fSL -o "${TMP}/pkg.tar.gz" "${url}"
+        curl -fSL -o "${WORK_DIR}/pkg.tar.gz" "${url}"
     }
 
     if [[ -n "${TAG}" ]]; then
@@ -137,24 +142,21 @@ else
         fi
     fi
 
-    tar -C "${TMP}" -xzf "${TMP}/pkg.tar.gz"
-    PKG_DIR="$(find "${TMP}" -mindepth 1 -maxdepth 1 -type d | head -n1)"
+    tar -C "${WORK_DIR}" -xzf "${WORK_DIR}/pkg.tar.gz"
+    PKG_DIR="$(find "${WORK_DIR}" -mindepth 1 -maxdepth 1 -type d | head -n1)"
     if [[ -z "${PKG_DIR}" || ! -x "${PKG_DIR}/bin/linux-keyboards" ]]; then
         echo "Downloaded archive did not contain bin/linux-keyboards." >&2
         exit 1
     fi
 
     install -Dm755 "${PKG_DIR}/bin/linux-keyboards" "${BIN_DIR}/linux-keyboards"
-    install -Dm644 "${PKG_DIR}/share/applications/org.linuxkeyboards.LinuxKeyboards.desktop" \
-        "${APP_DIR}/org.linuxkeyboards.LinuxKeyboards.desktop"
+    install_desktop_entry "${PKG_DIR}/share/applications/org.linuxkeyboards.LinuxKeyboards.desktop"
     install -Dm644 "${PKG_DIR}/share/icons/hicolor/scalable/apps/org.linuxkeyboards.LinuxKeyboards.svg" \
         "${ICON_SVG_DIR}/org.linuxkeyboards.LinuxKeyboards.svg"
     if [[ -f "${PKG_DIR}/share/icons/hicolor/256x256/apps/org.linuxkeyboards.LinuxKeyboards.png" ]]; then
         install -Dm644 "${PKG_DIR}/share/icons/hicolor/256x256/apps/org.linuxkeyboards.LinuxKeyboards.png" \
             "${ICON_PNG_DIR}/org.linuxkeyboards.LinuxKeyboards.png"
     fi
-    sed -i "s|^Exec=linux-keyboards|Exec=${BIN_DIR}/linux-keyboards|" \
-        "${APP_DIR}/org.linuxkeyboards.LinuxKeyboards.desktop"
     refresh_desktop_caches
 
     if [[ -f "${PKG_DIR}/lib/udev/rules.d/70-linux-keyboards.rules" ]]; then

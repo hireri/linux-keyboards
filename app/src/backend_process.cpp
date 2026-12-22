@@ -142,6 +142,31 @@ void applyDriverSandbox(const std::string &exePath,
 #endif
 }
 
+// Drop entries under `prefix` from a colon-separated LD_LIBRARY_PATH value.
+std::string filterLdLibraryPath(const std::string &ldPath, const std::string &prefix) {
+    std::string filtered;
+    const char *p = ldPath.c_str();
+    while (*p) {
+        const char *colon = std::strchr(p, ':');
+        std::string seg = colon ? std::string(p, colon - p) : std::string(p);
+        if (!seg.empty() && seg.rfind(prefix, 0) != 0) {
+            if (!filtered.empty()) filtered.push_back(':');
+            filtered += seg;
+        }
+        if (!colon) break;
+        p = colon + 1;
+    }
+    return filtered;
+}
+
+QJsonArray rgbToJson(const Rgb &c) {
+    QJsonArray rgb;
+    rgb.append(int(c.r));
+    rgb.append(int(c.g));
+    rgb.append(int(c.b));
+    return rgb;
+}
+
 QStringList driverSearchDirs() {
     QStringList dirs;
     dirs << QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation)
@@ -301,19 +326,7 @@ bool ProcessBackend::ensureRunning() {
         // driver binaries use the host system libraries cleanly.
         if (const char *appDir = std::getenv("APPDIR"); appDir && *appDir) {
             if (const char *ld = std::getenv("LD_LIBRARY_PATH"); ld && *ld) {
-                std::string filtered;
-                const std::string prefix(appDir);
-                const char *p = ld;
-                while (*p) {
-                    const char *colon = std::strchr(p, ':');
-                    std::string seg = colon ? std::string(p, colon - p) : std::string(p);
-                    if (!seg.empty() && seg.rfind(prefix, 0) != 0) {
-                        if (!filtered.empty()) filtered.push_back(':');
-                        filtered += seg;
-                    }
-                    if (!colon) break;
-                    p = colon + 1;
-                }
+                const std::string filtered = filterLdLibraryPath(ld, appDir);
                 if (filtered.empty()) ::unsetenv("LD_LIBRARY_PATH");
                 else ::setenv("LD_LIBRARY_PATH", filtered.c_str(), 1);
             }
@@ -345,6 +358,12 @@ bool ProcessBackend::ensureRunning() {
         return false;
     }
     return true;
+}
+
+std::unique_lock<std::mutex> ProcessBackend::lockRunning() {
+    std::unique_lock<std::mutex> lk(rpcMu_);
+    if (!ensureRunning()) throw DeviceError("Driver not running");
+    return lk;
 }
 
 QJsonValue ProcessBackend::call(const QString &method, const QJsonObject &params, int timeoutMs) {
@@ -487,14 +506,9 @@ int ProcessBackend::readBattery() {
 }
 
 void ProcessBackend::applyPerKey(const std::vector<Rgb> &colors, int brightness) {
-    std::lock_guard<std::mutex> lk(rpcMu_);
-    if (!ensureRunning()) throw DeviceError("Driver not running");
+    auto lk = lockRunning();
     QJsonArray arr;
-    for (const auto &c : colors) {
-        QJsonArray rgb;
-        rgb.append(int(c.r)); rgb.append(int(c.g)); rgb.append(int(c.b));
-        arr.append(rgb);
-    }
+    for (const auto &c : colors) arr.append(rgbToJson(c));
     QJsonObject params;
     params.insert(QStringLiteral("colors"), arr);
     params.insert(QStringLiteral("brightness"), brightness);
@@ -502,8 +516,7 @@ void ProcessBackend::applyPerKey(const std::vector<Rgb> &colors, int brightness)
 }
 
 std::vector<Rgb> ProcessBackend::readPerKey() {
-    std::lock_guard<std::mutex> lk(rpcMu_);
-    if (!ensureRunning()) throw DeviceError("Driver not running");
+    auto lk = lockRunning();
     const QJsonArray arr = call(QStringLiteral("read_per_key"), {}, 5000).toObject().value(QStringLiteral("colors")).toArray();
     std::vector<Rgb> out;
     out.reserve(size_t(arr.size()));
@@ -517,13 +530,10 @@ std::vector<Rgb> ProcessBackend::readPerKey() {
 
 void ProcessBackend::applyEffect(int effectId, Rgb color, int brightness, int speed,
                                  int direction, bool colorful) {
-    std::lock_guard<std::mutex> lk(rpcMu_);
-    if (!ensureRunning()) throw DeviceError("Driver not running");
-    QJsonArray rgb;
-    rgb.append(int(color.r)); rgb.append(int(color.g)); rgb.append(int(color.b));
+    auto lk = lockRunning();
     QJsonObject params;
     params.insert(QStringLiteral("effectId"), effectId);
-    params.insert(QStringLiteral("color"), rgb);
+    params.insert(QStringLiteral("color"), rgbToJson(color));
     params.insert(QStringLiteral("brightness"), brightness);
     params.insert(QStringLiteral("speed"), speed);
     params.insert(QStringLiteral("direction"), direction);
@@ -532,8 +542,7 @@ void ProcessBackend::applyEffect(int effectId, Rgb color, int brightness, int sp
 }
 
 std::vector<KeyActuation> ProcessBackend::readActuationAll() {
-    std::lock_guard<std::mutex> lk(rpcMu_);
-    if (!ensureRunning()) throw DeviceError("Driver not running");
+    auto lk = lockRunning();
     const QJsonArray keys = call(QStringLiteral("read_actuation"), {}, 6000).toObject().value(QStringLiteral("keys")).toArray();
     std::vector<KeyActuation> out;
     out.reserve(size_t(keys.size()));
@@ -553,8 +562,7 @@ std::vector<KeyActuation> ProcessBackend::readActuationAll() {
 }
 
 void ProcessBackend::applyActuation(const std::vector<int> &keyIndices, const KeyActuation &cfg) {
-    std::lock_guard<std::mutex> lk(rpcMu_);
-    if (!ensureRunning()) throw DeviceError("Driver not running");
+    auto lk = lockRunning();
     QJsonArray idx;
     for (int i : keyIndices) idx.append(i);
     QJsonObject c;
@@ -602,8 +610,7 @@ std::vector<SocdPair> ProcessBackend::readSocdPairs() {
 }
 
 void ProcessBackend::setSocdPair(int keyA, int keyB, int mode) {
-    std::lock_guard<std::mutex> lk(rpcMu_);
-    if (!ensureRunning()) throw DeviceError("Driver not running");
+    auto lk = lockRunning();
     QJsonObject params;
     params.insert(QStringLiteral("keyA"), keyA);
     params.insert(QStringLiteral("keyB"), keyB);
@@ -612,8 +619,7 @@ void ProcessBackend::setSocdPair(int keyA, int keyB, int mode) {
 }
 
 void ProcessBackend::removeSocdKey(int keyIndex) {
-    std::lock_guard<std::mutex> lk(rpcMu_);
-    if (!ensureRunning()) throw DeviceError("Driver not running");
+    auto lk = lockRunning();
     QJsonObject params;
     params.insert(QStringLiteral("keyIndex"), keyIndex);
     call(QStringLiteral("remove_socd"), params);
@@ -626,8 +632,7 @@ int ProcessBackend::readPollingRate() {
 }
 
 void ProcessBackend::setPollingRate(int hz) {
-    std::lock_guard<std::mutex> lk(rpcMu_);
-    if (!ensureRunning()) throw DeviceError("Driver not running");
+    auto lk = lockRunning();
     QJsonObject params;
     params.insert(QStringLiteral("hz"), hz);
     call(QStringLiteral("set_polling_rate"), params);
@@ -640,8 +645,7 @@ int ProcessBackend::readActiveProfile() {
 }
 
 void ProcessBackend::setActiveProfile(int slot) {
-    std::lock_guard<std::mutex> lk(rpcMu_);
-    if (!ensureRunning()) throw DeviceError("Driver not running");
+    auto lk = lockRunning();
     QJsonObject params;
     params.insert(QStringLiteral("slot"), slot);
     call(QStringLiteral("set_active_profile"), params);
@@ -654,8 +658,7 @@ bool ProcessBackend::readWinLock() {
 }
 
 void ProcessBackend::setWinLock(bool locked) {
-    std::lock_guard<std::mutex> lk(rpcMu_);
-    if (!ensureRunning()) throw DeviceError("Driver not running");
+    auto lk = lockRunning();
     QJsonObject params;
     params.insert(QStringLiteral("locked"), locked);
     call(QStringLiteral("set_win_lock"), params);
@@ -668,8 +671,7 @@ bool ProcessBackend::readMacMode() {
 }
 
 void ProcessBackend::setMacMode(bool isMac) {
-    std::lock_guard<std::mutex> lk(rpcMu_);
-    if (!ensureRunning()) throw DeviceError("Driver not running");
+    auto lk = lockRunning();
     QJsonObject params;
     params.insert(QStringLiteral("isMac"), isMac);
     call(QStringLiteral("set_mac_mode"), params);

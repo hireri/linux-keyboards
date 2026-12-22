@@ -1,4 +1,6 @@
 # Linux Keyboards
+> [!note]
+> Partial **slop** ahead! Proceed with caution.<br>Code is generally reviewed before pushing, code quality is bad as of now.
 
 A native Qt desktop app for controlling keyboard lighting, effects, keymaps, and hall-effect settings on Linux without proprietary vendor software.
 
@@ -10,11 +12,9 @@ I'm also not a super C++ dev and a good chunk of the frontend was slopped up (an
 
 ## Installing
 
-Native packages link against your system Qt 6 so your desktop Qt theme (Darkly, Breeze, `qt6ct`, `org.kde.desktop`), icons, taskbar entry, and USB udev rules all work out of the box.
+Grab the package for your distro from [releases](https://github.com/hireri/linux-keyboards/releases):
 
-Grab the package for your distro from [GitHub Releases](https://github.com/hireri/linux-keyboards/releases):
-
-- **Arch / CachyOS / EndeavourOS (pacman repo with automatic `pacman -Syu` updates):**
+- **Arch based (pacman repo with automatic `pacman -Syu` updates):**
   Add to `/etc/pacman.conf`:
   ```ini
   [linux-keyboards]
@@ -25,20 +25,23 @@ Grab the package for your distro from [GitHub Releases](https://github.com/hirer
   ```bash
   sudo pacman -Syu linux-keyboards
   ```
-  Or install a single release directly with `sudo pacman -U linux-keyboards-*.pkg.tar.zst`, or build locally with [PKGBUILD](packaging/arch/PKGBUILD) (`cd packaging/arch && makepkg -si`).
-- **Debian / Ubuntu / Mint / Pop!_OS:**
+  Or you can install a single release directly with `sudo pacman -U linux-keyboards-*.pkg.tar.zst`, or build locally with [PKGBUILD](packaging/arch/PKGBUILD) (`cd packaging/arch && makepkg -si`).
+
+- **Debian based (also Ubuntu / Mint / Pop!_OS):**
   ```bash
   sudo apt install ./linux-keyboards_*.deb
   ```
-- **Fedora / openSUSE:**
+
+- **Fedora / SUSE:**
   ```bash
   sudo dnf install ./linux-keyboards-*.rpm
   ```
-- **Any Linux distro with Qt 6 (one-line user install into `~/.local`):**
+
+- **Other distros (with Qt 6) (oneliner user install into `~/.local`):**
   ```bash
   curl -fsSL https://raw.githubusercontent.com/hireri/linux-keyboards/main/install.sh | bash
   ```
-- **Portable fallback (no system Qt 6 required):** download the `.AppImage` from [GitHub Releases](https://github.com/hireri/linux-keyboards/releases) (uses Qt Fusion with your desktop color scheme/font rather than host QStyle plugins).
+> **Portable fallback (without Qt 6):** download the `.AppImage` from [releases](https://github.com/hireri/linux-keyboards/releases)<br>(bundles Qt Fusion with your desktop color scheme/font).
 
 ## Building from source
 
@@ -59,13 +62,11 @@ Or install your local build into `~/.local` (binary, `.desktop`, icons, and udev
 
 ## Presets
 
-Art packs and layouts live in [linux-keyboard-presets](https://github.com/hireri/linux-keyboard-presets). When a supported keyboard connects, the app fetches only that board's preset on demand into `~/.cache/linux-keyboards/presets/` (or you can manually refresh via **Fetch online** in Preset Lab). You can also install all presets locally:
+Art packs and layouts live in [linux-keyboard-presets](https://github.com/hireri/linux-keyboard-presets).<br>When a supported keyboard connects, the app fetches its preset on demand into `~/.local/share/linux-keyboards/keyboards/` (or you can manually refresh via **Fetch online** in Preset Lab). You can also install all presets locally (not recommended doe):
 ```bash
 cd ../linux-keyboard-presets
 ./install.sh --all
 ```
-
-Without a preset it falls back to a generic vector keyboard. You can force that with `LINUX_KEYBOARDS_FORCE_GENERIC=1 ./run.sh`.
 
 ## Relevant docs
 

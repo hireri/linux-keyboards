@@ -303,6 +303,22 @@ bool loadKdeColorsPalette(const QString &path, QPalette &out) {
     return true;
 }
 
+QString variantJoinedString(const QVariant &v) {
+    if (v.metaType().id() == QMetaType::QStringList) {
+        return v.toStringList().join(QLatin1Char(','));
+    }
+    return v.toString();
+}
+
+bool parseFontSpec(const QVariant &fontVar, QFont &out) {
+    const QString fontStr = variantJoinedString(fontVar).trimmed();
+    if (fontStr.isEmpty()) return false;
+    QFont f;
+    if (!f.fromString(fontStr) || f.family().isEmpty()) return false;
+    out = f;
+    return true;
+}
+
 // Inside an AppImage where host qt6ct/KDE platformtheme plugins cannot be loaded,
 // read the user's plain-text qt6ct.conf / kdeglobals to recover their desktop color
 // palette and font so System (Native) matches their desktop instead of stock light Fusion.
@@ -321,17 +337,7 @@ bool loadDesktopFallbackAppearance(QPalette &outPal, QFont &outFont, bool &gotFo
         }
 
         // qt6ct stores serialized QFont strings (with commas, so QSettings may split into QStringList)
-        const QVariant fontVar = s.value(QStringLiteral("Fonts/general"));
-        const QString fontStr = (fontVar.metaType().id() == QMetaType::QStringList)
-            ? fontVar.toStringList().join(QLatin1Char(','))
-            : fontVar.toString();
-        if (!fontStr.trimmed().isEmpty()) {
-            QFont f;
-            if (f.fromString(fontStr.trimmed()) && !f.family().isEmpty()) {
-                outFont = f;
-                gotFont = true;
-            }
-        }
+        gotFont = parseFontSpec(s.value(QStringLiteral("Fonts/general")), outFont);
     }
 
     const QString kdeGlobals = QDir::homePath() + QStringLiteral("/.config/kdeglobals");
@@ -341,17 +347,7 @@ bool loadDesktopFallbackAppearance(QPalette &outPal, QFont &outFont, bool &gotFo
         }
         if (!gotFont) {
             QSettings s(kdeGlobals, QSettings::IniFormat);
-            const QVariant fontVar = s.value(QStringLiteral("General/font"));
-            const QString fontStr = (fontVar.metaType().id() == QMetaType::QStringList)
-                ? fontVar.toStringList().join(QLatin1Char(','))
-                : fontVar.toString();
-            if (!fontStr.trimmed().isEmpty()) {
-                QFont f;
-                if (f.fromString(fontStr.trimmed()) && !f.family().isEmpty()) {
-                    outFont = f;
-                    gotFont = true;
-                }
-            }
+            gotFont = parseFontSpec(s.value(QStringLiteral("General/font")), outFont);
         }
     }
 
@@ -784,8 +780,6 @@ void ThemeManager::applyEffectiveIconTheme() {
     QString base = systemIconTheme_;
     if (base.endsWith(QStringLiteral("-Dark"), Qt::CaseInsensitive)) base.chop(5);
     else if (base.endsWith(QStringLiteral("-Light"), Qt::CaseInsensitive)) base.chop(6);
-    else if (base.endsWith(QStringLiteral("-dark"), Qt::CaseInsensitive)) base.chop(5);
-    else if (base.endsWith(QStringLiteral("-light"), Qt::CaseInsensitive)) base.chop(6);
 
     if (!base.isEmpty()) {
         const QStringList candidates = isDark_
@@ -917,33 +911,7 @@ void ThemeManager::applyThemeInternal(const ThemeDef &def, bool persist, bool is
         activePalette_ = app ? app->palette() : systemPalette_;
         computeTokensFromPalette(activePalette_, nullptr);
     } else {
-        QPalette pal;
-        pal.setColor(QPalette::Window, def.window);
-        pal.setColor(QPalette::WindowText, def.windowText);
-        pal.setColor(QPalette::Base, def.base);
-        pal.setColor(QPalette::AlternateBase, def.alternateBase);
-        pal.setColor(QPalette::Button, def.button);
-        pal.setColor(QPalette::ButtonText, def.buttonText);
-        pal.setColor(QPalette::Text, def.text);
-        pal.setColor(QPalette::BrightText, def.brightText);
-        pal.setColor(QPalette::Highlight, def.highlight);
-        pal.setColor(QPalette::HighlightedText, def.highlightedText);
-        pal.setColor(QPalette::ToolTipBase, def.toolTipBase);
-        pal.setColor(QPalette::ToolTipText, def.toolTipText);
-        pal.setColor(QPalette::Link, def.link);
-        pal.setColor(QPalette::LinkVisited, def.link.darker(115));
-        pal.setColor(QPalette::Dark, def.dark);
-        pal.setColor(QPalette::Mid, def.mid);
-        pal.setColor(QPalette::Midlight, mixColors(def.button, def.light, 0.5));
-        pal.setColor(QPalette::Light, def.light);
-        pal.setColor(QPalette::Shadow, def.dark.darker(140));
-        pal.setColor(QPalette::PlaceholderText, withAlpha(def.text, 0.45));
-
-        pal.setColor(QPalette::Disabled, QPalette::WindowText, def.disabledText);
-        pal.setColor(QPalette::Disabled, QPalette::Text, def.disabledText);
-        pal.setColor(QPalette::Disabled, QPalette::ButtonText, def.disabledText);
-        pal.setColor(QPalette::Disabled, QPalette::Highlight, def.mid);
-        pal.setColor(QPalette::Disabled, QPalette::HighlightedText, def.disabledText);
+        QPalette pal = paletteForTheme(def);
 
         if (app) {
             const QString schemePath = writeKdeColorScheme(def.id, def.name, pal);
@@ -973,6 +941,37 @@ void ThemeManager::applyThemeInternal(const ThemeDef &def, bool persist, bool is
 
     applyEffectiveIconTheme();
     emit themeChanged();
+}
+
+QPalette ThemeManager::paletteForTheme(const ThemeDef &def) const {
+    QPalette pal;
+    pal.setColor(QPalette::Window, def.window);
+    pal.setColor(QPalette::WindowText, def.windowText);
+    pal.setColor(QPalette::Base, def.base);
+    pal.setColor(QPalette::AlternateBase, def.alternateBase);
+    pal.setColor(QPalette::Button, def.button);
+    pal.setColor(QPalette::ButtonText, def.buttonText);
+    pal.setColor(QPalette::Text, def.text);
+    pal.setColor(QPalette::BrightText, def.brightText);
+    pal.setColor(QPalette::Highlight, def.highlight);
+    pal.setColor(QPalette::HighlightedText, def.highlightedText);
+    pal.setColor(QPalette::ToolTipBase, def.toolTipBase);
+    pal.setColor(QPalette::ToolTipText, def.toolTipText);
+    pal.setColor(QPalette::Link, def.link);
+    pal.setColor(QPalette::LinkVisited, def.link.darker(115));
+    pal.setColor(QPalette::Dark, def.dark);
+    pal.setColor(QPalette::Mid, def.mid);
+    pal.setColor(QPalette::Midlight, mixColors(def.button, def.light, 0.5));
+    pal.setColor(QPalette::Light, def.light);
+    pal.setColor(QPalette::Shadow, def.dark.darker(140));
+    pal.setColor(QPalette::PlaceholderText, withAlpha(def.text, 0.45));
+
+    pal.setColor(QPalette::Disabled, QPalette::WindowText, def.disabledText);
+    pal.setColor(QPalette::Disabled, QPalette::Text, def.disabledText);
+    pal.setColor(QPalette::Disabled, QPalette::ButtonText, def.disabledText);
+    pal.setColor(QPalette::Disabled, QPalette::Highlight, def.mid);
+    pal.setColor(QPalette::Disabled, QPalette::HighlightedText, def.disabledText);
+    return pal;
 }
 
 void ThemeManager::computeTokensFromPalette(const QPalette &pal, const ThemeDef *def) {

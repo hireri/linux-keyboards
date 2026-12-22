@@ -63,6 +63,7 @@ public:
 
 private:
     bool ensureRunning();
+    std::unique_lock<std::mutex> lockRunning();
     void stopProcess();
     QJsonValue call(const QString &method, const QJsonObject &params = {}, int timeoutMs = 4000);
     void refreshStaticMetadata();

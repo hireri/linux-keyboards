@@ -156,6 +156,7 @@ private:
     void applyEffectiveIconTheme();
     bool parseThemeJson(const QString &filePath, bool isBuiltIn, ThemeDef &out) const;
     void applyThemeInternal(const ThemeDef &def, bool persist, bool isStartup);
+    QPalette paletteForTheme(const ThemeDef &def) const;
     void computeTokensFromPalette(const QPalette &pal, const ThemeDef *def);
 
     QString systemStyleName_;

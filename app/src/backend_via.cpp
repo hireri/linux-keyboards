@@ -21,6 +21,9 @@ namespace {
 constexpr uint16_t kViaUsagePage = 0xFF60;
 constexpr uint16_t kViaUsage = 0x0061;
 constexpr int kViaReportSize = 32;
+constexpr int kMaxKeymapChunkBytes = 28;
+constexpr int kKeymapBufferHeaderBytes = 4;
+constexpr int kMaxViaLayers = 16;
 
 // Standard VIA protocol command IDs
 constexpr uint8_t kIdGetProtocolVersion = 0x01;
@@ -52,6 +55,73 @@ void rgbToQmkHs(Rgb c, uint8_t &outH, uint8_t &outS) {
     const double s = mx > 1e-6 ? d / mx : 0.0;
     outH = uint8_t(std::clamp(int(std::round(h * 255.0)), 0, 255));
     outS = uint8_t(std::clamp(int(std::round(s * 255.0)), 0, 255));
+}
+
+// Format A: pre-parsed usevia.app v3/v2 compiled definitions (layouts.keys[]).
+bool parseCompiledLayoutKeys(const QJsonArray &keys, std::vector<KeySpec> &layout) {
+    layout.clear();
+    int slot = 1;
+    for (const QJsonValue &kv : keys) {
+        const QJsonObject o = kv.toObject();
+        if (o.value(QStringLiteral("d")).toBool(false)) continue;  // decal
+        const int r = o.value(QStringLiteral("row")).toInt(0);
+        const int c = o.value(QStringLiteral("col")).toInt(0);
+        KeySpec ks;
+        ks.label = std::to_string(r) + "," + std::to_string(c);
+        ks.slot = slot++;
+        ks.row = r;
+        ks.col = c;
+        ks.x = o.value(QStringLiteral("x")).toDouble(0.0);
+        ks.y = o.value(QStringLiteral("y")).toDouble(0.0);
+        ks.w = o.value(QStringLiteral("w")).toDouble(1.0);
+        ks.h = o.value(QStringLiteral("h")).toDouble(1.0);
+        layout.push_back(std::move(ks));
+    }
+    return !layout.empty();
+}
+
+// Format B: raw VIA KLE keymap array (layouts.keymap[][]).
+void parseRawKeymapRows(const QJsonArray &keymap, std::vector<KeySpec> &layout) {
+    layout.clear();
+    double curY = 0.0;
+    int slot = 1;
+    for (const QJsonValue &rowVal : keymap) {
+        if (!rowVal.isArray()) continue;
+        double curX = 0.0;
+        double nextW = 1.0, nextH = 1.0;
+        for (const QJsonValue &item : rowVal.toArray()) {
+            if (item.isObject()) {
+                const QJsonObject obj = item.toObject();
+                curX += obj.value(QStringLiteral("x")).toDouble(0.0);
+                curY += obj.value(QStringLiteral("y")).toDouble(0.0);
+                nextW = obj.value(QStringLiteral("w")).toDouble(1.0);
+                nextH = obj.value(QStringLiteral("h")).toDouble(1.0);
+            } else if (item.isString()) {
+                const QString s = item.toString();
+                const QString topLeft = s.section(QLatin1Char('\n'), 0, 0);
+                const QStringList rc = topLeft.split(QLatin1Char(','));
+                int r = 0, c = 0;
+                if (rc.size() == 2) {
+                    r = rc[0].toInt();
+                    c = rc[1].toInt();
+                }
+                KeySpec ks;
+                ks.label = topLeft.toStdString();
+                ks.slot = slot++;
+                ks.row = r;
+                ks.col = c;
+                ks.x = curX;
+                ks.y = curY;
+                ks.w = nextW;
+                ks.h = nextH;
+                layout.push_back(std::move(ks));
+                curX += nextW;
+                nextW = 1.0;
+                nextH = 1.0;
+            }
+        }
+        curY += 1.0;
+    }
 }
 
 }  // namespace
@@ -168,7 +238,7 @@ bool ViaBackend::probe() {
         // Query layer count
         try {
             auto lc = sendCommand({kIdDynamicKeymapGetLayerCount});
-            if (lc.size() >= 2 && lc[0] == kIdDynamicKeymapGetLayerCount && lc[1] > 0 && lc[1] <= 16)
+            if (lc.size() >= 2 && lc[0] == kIdDynamicKeymapGetLayerCount && lc[1] > 0 && lc[1] <= kMaxViaLayers)
                 layers_ = lc[1];
         } catch (const std::exception &) {
             layers_ = 4;
@@ -219,74 +289,15 @@ bool ViaBackend::loadViaJson(const std::string &id) {
 
     const QJsonObject layoutsObj = root.value(QStringLiteral("layouts")).toObject();
 
-    // Format A: pre-parsed usevia.app v3/v2 compiled definitions (layouts.keys[])
     const QJsonArray preKeys = layoutsObj.value(QStringLiteral("keys")).toArray();
     if (!preKeys.isEmpty()) {
-        layout_.clear();
-        int slot = 1;
-        for (const QJsonValue &kv : preKeys) {
-            const QJsonObject o = kv.toObject();
-            if (o.value(QStringLiteral("d")).toBool(false)) continue;  // decal
-            const int r = o.value(QStringLiteral("row")).toInt(0);
-            const int c = o.value(QStringLiteral("col")).toInt(0);
-            KeySpec ks;
-            ks.label = std::to_string(r) + "," + std::to_string(c);
-            ks.slot = slot++;
-            ks.row = r;
-            ks.col = c;
-            ks.x = o.value(QStringLiteral("x")).toDouble(0.0);
-            ks.y = o.value(QStringLiteral("y")).toDouble(0.0);
-            ks.w = o.value(QStringLiteral("w")).toDouble(1.0);
-            ks.h = o.value(QStringLiteral("h")).toDouble(1.0);
-            layout_.push_back(std::move(ks));
-        }
-        return !layout_.empty();
+        return parseCompiledLayoutKeys(preKeys, layout_);
     }
 
-    // Format B: raw VIA KLE keymap array (layouts.keymap[][])
     const QJsonArray keymap = layoutsObj.value(QStringLiteral("keymap")).toArray();
     if (keymap.isEmpty()) return false;
 
-    layout_.clear();
-    double curY = 0.0;
-    int slot = 1;
-    for (const QJsonValue &rowVal : keymap) {
-        if (!rowVal.isArray()) continue;
-        double curX = 0.0;
-        double nextW = 1.0, nextH = 1.0;
-        for (const QJsonValue &item : rowVal.toArray()) {
-            if (item.isObject()) {
-                const QJsonObject obj = item.toObject();
-                curX += obj.value(QStringLiteral("x")).toDouble(0.0);
-                curY += obj.value(QStringLiteral("y")).toDouble(0.0);
-                nextW = obj.value(QStringLiteral("w")).toDouble(1.0);
-                nextH = obj.value(QStringLiteral("h")).toDouble(1.0);
-            } else if (item.isString()) {
-                const QString s = item.toString();
-                const QString topLeft = s.section(QLatin1Char('\n'), 0, 0);
-                const QStringList rc = topLeft.split(QLatin1Char(','));
-                int r = 0, c = 0;
-                if (rc.size() == 2) {
-                    r = rc[0].toInt();
-                    c = rc[1].toInt();
-                }
-                KeySpec ks;
-                ks.label = topLeft.toStdString();
-                ks.slot = slot++;
-                ks.row = r;
-                ks.col = c;
-                ks.x = curX;
-                ks.y = curY;
-                ks.w = nextW;
-                ks.h = nextH;
-                layout_.push_back(std::move(ks));
-                curX += nextW;
-                nextW = 1.0;
-                nextH = 1.0;
-            }
-        }
-        curY += 1.0;
-    }
+    parseRawKeymapRows(keymap, layout_);
     return !layout_.empty();
 }
 
@@ -328,14 +339,14 @@ std::vector<uint16_t> ViaBackend::readKeymapLayer(int layer) {
     std::vector<uint16_t> out(layout_.size(), 0);
     if (!connected_ || layout_.empty()) return out;
 
-    // Bulk read using id_dynamic_keymap_get_buffer (28 bytes per chunk)
+    // Bulk read using id_dynamic_keymap_get_buffer
     const int totalKeys = matrixRows_ * matrixCols_;
     const int layerBytes = totalKeys * 2;
     const int baseOffset = layer * layerBytes;
     std::vector<uint8_t> raw(size_t(layerBytes), 0);
 
-    for (int off = 0; off < layerBytes; off += 28) {
-        const uint8_t chunk = uint8_t(std::min(28, layerBytes - off));
+    for (int off = 0; off < layerBytes; off += kMaxKeymapChunkBytes) {
+        const uint8_t chunk = uint8_t(std::min(kMaxKeymapChunkBytes, layerBytes - off));
         const uint16_t addr = uint16_t(baseOffset + off);
         auto rx = sendCommand({
             kIdDynamicKeymapGetBuffer,
@@ -343,8 +354,8 @@ std::vector<uint16_t> ViaBackend::readKeymapLayer(int layer) {
             uint8_t(addr & 0xFF),
             chunk
         });
-        if (rx.size() >= size_t(4 + chunk)) {
-            std::memcpy(raw.data() + off, rx.data() + 4, chunk);
+        if (rx.size() >= size_t(kKeymapBufferHeaderBytes + chunk)) {
+            std::memcpy(raw.data() + off, rx.data() + kKeymapBufferHeaderBytes, chunk);
         }
     }
 

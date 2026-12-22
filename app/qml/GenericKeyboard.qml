@@ -38,14 +38,14 @@ Item {
 
     // Compute layout bounds in keycap units
     readonly property real maxX: {
-        var m = 1.0;
-        for (var i = 0; i < layout.length; i++) m = Math.max(m, layout[i].x + layout[i].w);
-        return m;
+        var extent = 1.0;
+        for (var i = 0; i < layout.length; i++) extent = Math.max(extent, layout[i].x + layout[i].w);
+        return extent;
     }
     readonly property real maxY: {
-        var m = 1.0;
-        for (var i = 0; i < layout.length; i++) m = Math.max(m, layout[i].y + (layout[i].h || 1.0));
-        return m;
+        var extent = 1.0;
+        for (var i = 0; i < layout.length; i++) extent = Math.max(extent, layout[i].y + (layout[i].h || 1.0));
+        return extent;
     }
 
     readonly property real padU: 0.42
@@ -55,25 +55,27 @@ Item {
     readonly property real brightF: brightness / 5.0
 
     function indexAt(px, py) {
-        const bx = (width - boardW) / 2 + padU * unit;
-        const by = (height - boardH) / 2 + padU * unit;
-        const ux = (px - bx) / unit;
-        const uy = (py - by) / unit;
+        const originX = (width - boardW) / 2 + padU * unit;
+        const originY = (height - boardH) / 2 + padU * unit;
+        const keyUnitX = (px - originX) / unit;
+        const keyUnitY = (py - originY) / unit;
         for (var i = 0; i < layout.length; i++) {
-            const k = layout[i];
-            const kh = k.h || 1.0;
-            if (ux >= k.x && ux <= k.x + k.w && uy >= k.y && uy <= k.y + kh) return i;
+            const key = layout[i];
+            const keyHeight = key.h || 1.0;
+            if (keyUnitX >= key.x && keyUnitX <= key.x + key.w
+                    && keyUnitY >= key.y && keyUnitY <= key.y + keyHeight) {
+                return i;
+            }
         }
         return -1;
     }
 
-    function isLit(hex) {
-        return hex && hex !== "#000000" && hex !== "#000";
+    function isLit(colorHex) {
+        return colorHex && colorHex !== "#000000" && colorHex !== "#000";
     }
 
     // Keyboard chassis
     Rectangle {
-        id: chassis
         x: (root.width - root.boardW) / 2
         y: (root.height - root.boardH) / 2
         width: root.boardW
@@ -94,9 +96,10 @@ Item {
         Repeater {
             model: root.layout
             delegate: Item {
-                readonly property var k: modelData
-                readonly property string kHex: (index < root.colors.length && root.colors[index]) ? root.colors[index] : "#000000"
-                readonly property bool lit: !root.keymapMode && !root.actuationMode && root.isLit(kHex) && root.brightF > 0
+                readonly property var keySpec: modelData
+                readonly property string keyHex: (index < root.colors.length && root.colors[index]) ? root.colors[index] : "#000000"
+                readonly property color keyColor: Qt.color(keyHex)
+                readonly property bool lit: !root.keymapMode && !root.actuationMode && root.isLit(keyHex) && root.brightF > 0
                 readonly property bool hovered: root.hoverIndex === index
                 readonly property bool selected: (root.keymapMode && root.selectedIndex === index)
                                               || (root.actuationMode && root.selectedIndices.indexOf(index) >= 0)
@@ -106,10 +109,10 @@ Item {
                                                  ? Math.max(0, Math.min(1, root.liveTravel[index] / root.maxTravelMm)) : 0.0
                 readonly property real gap: Math.max(2, root.unit * 0.06)
 
-                x: (root.padU + k.x) * root.unit + gap * 0.5
-                y: (root.padU + k.y) * root.unit + gap * 0.5
-                width: k.w * root.unit - gap
-                height: (k.h || 1.0) * root.unit - gap
+                x: (root.padU + keySpec.x) * root.unit + gap * 0.5
+                y: (root.padU + keySpec.y) * root.unit + gap * 0.5
+                width: keySpec.w * root.unit - gap
+                height: (keySpec.h || 1.0) * root.unit - gap
 
                 // Soft under-keycap glow halo
                 Rectangle {
@@ -117,7 +120,7 @@ Item {
                     anchors.fill: parent
                     anchors.margins: -Math.max(2, root.unit * 0.07)
                     radius: Math.max(5, root.unit * 0.16)
-                    color: kHex
+                    color: keyHex
                     opacity: 0.36 * root.brightF
                 }
 
@@ -129,7 +132,7 @@ Item {
                          : hovered ? Qt.lighter(root.colCap, 1.14) : root.colCap
                     border.width: selected ? 2 : 1
                     border.color: selected ? root.colAccent
-                                : lit ? Qt.rgba(Qt.color(kHex).r, Qt.color(kHex).g, Qt.color(kHex).b, 0.72 * root.brightF + 0.18)
+                                : lit ? Qt.rgba(keyColor.r, keyColor.g, keyColor.b, 0.72 * root.brightF + 0.18)
                                 : root.colBorder
 
                     // Subtle top-face bevel
@@ -140,7 +143,7 @@ Item {
                         anchors.topMargin: Math.max(2, root.unit * 0.05)
                         anchors.bottomMargin: Math.max(3, root.unit * 0.11)
                         radius: root.classicBevel ? 0 : Math.max(3, root.unit * 0.09)
-                        color: lit ? Qt.tint(Qt.lighter(root.colCap, 1.06), Qt.rgba(Qt.color(kHex).r, Qt.color(kHex).g, Qt.color(kHex).b, 0.16 * root.brightF))
+                        color: lit ? Qt.tint(Qt.lighter(root.colCap, 1.06), Qt.rgba(keyColor.r, keyColor.g, keyColor.b, 0.16 * root.brightF))
                              : Qt.lighter(root.colCap, 1.06)
 
                         // Live Hall travel fill bar (bottom-up)
@@ -179,7 +182,7 @@ Item {
                         font.bold: selected
                         color: root.colText
                         text: (root.keymapMode && index < root.keymapLabels.length && root.keymapLabels[index])
-                              ? root.keymapLabels[index] : (k.label || "")
+                              ? root.keymapLabels[index] : (keySpec.label || "")
                     }
 
                     // Per-key actuation mm readout in actuation mode
@@ -205,31 +208,33 @@ Item {
                    : Qt.ArrowCursor
         acceptedButtons: Qt.LeftButton | Qt.RightButton
         onPressed: (m) => {
-            const i = root.indexAt(m.x, m.y);
-            if (i < 0) return;
+            const keyIndex = root.indexAt(m.x, m.y);
+            if (keyIndex < 0) return;
+            const isLeftButton = m.button === Qt.LeftButton;
             if (root.actuationMode) {
-                if (m.button === Qt.LeftButton) {
-                    const add = !!(m.modifiers & (Qt.ControlModifier | Qt.ShiftModifier));
-                    root.keyToggled(i, add);
-                }
+                if (!isLeftButton) return;
+                const isAdditive = !!(m.modifiers & (Qt.ControlModifier | Qt.ShiftModifier));
+                root.keyToggled(keyIndex, isAdditive);
             } else if (root.keymapMode) {
-                if (m.button === Qt.LeftButton) root.keySelected(i);
+                if (isLeftButton) root.keySelected(keyIndex);
             } else if (root.previewMode) {
-                if (m.button === Qt.LeftButton) root.keyTriggered(i);
-            } else if (m.button === Qt.LeftButton && (root.eyedropperMode || (m.modifiers & Qt.AltModifier))) {
-                root.eyedropRequested(i);
+                if (isLeftButton) root.keyTriggered(keyIndex);
+            } else if (isLeftButton && (root.eyedropperMode || (m.modifiers & Qt.AltModifier))) {
+                root.eyedropRequested(keyIndex);
             } else {
                 root.strokeStarted();
-                if (m.button === Qt.RightButton) root.eraseRequested(i);
-                else root.paintRequested(i);
+                if (m.button === Qt.RightButton) root.eraseRequested(keyIndex);
+                else root.paintRequested(keyIndex);
             }
         }
         onPositionChanged: (m) => {
-            const i = root.indexAt(m.x, m.y);
-            if (i !== root.hoverIndex) root.hoverIndex = i;
-            if (!root.actuationMode && !root.keymapMode && !root.previewMode && !root.eyedropperMode && !(m.modifiers & Qt.AltModifier) && pressed && i >= 0) {
-                if (m.buttons & Qt.LeftButton) root.paintRequested(i);
-                else if (m.buttons & Qt.RightButton) root.eraseRequested(i);
+            const keyIndex = root.indexAt(m.x, m.y);
+            if (keyIndex !== root.hoverIndex) root.hoverIndex = keyIndex;
+            const isPainting = !root.actuationMode && !root.keymapMode && !root.previewMode
+                && !root.eyedropperMode && !(m.modifiers & Qt.AltModifier) && pressed && keyIndex >= 0;
+            if (isPainting) {
+                if (m.buttons & Qt.LeftButton) root.paintRequested(keyIndex);
+                else if (m.buttons & Qt.RightButton) root.eraseRequested(keyIndex);
             }
         }
         onExited: root.hoverIndex = -1

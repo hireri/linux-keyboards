@@ -33,8 +33,6 @@ Item {
         imgGlow.source = ""; imgGlow.source = root.glowSource;
         imgNormal.source = ""; imgNormal.source = root.normalSource;
     }
-    implicitWidth: 0
-    implicitHeight: 0
 
     signal strokeStarted()
     signal paintRequested(int index)
@@ -49,12 +47,15 @@ Item {
     property real shownH: artH * scale
 
     function indexAt(px, py) {
-        const ox = (width - shownW) / 2, oy = (height - shownH) / 2;
-        const nx = (px - ox) / shownW, ny = (py - oy) / shownH;
-        if (nx < 0 || ny < 0 || nx > 1 || ny > 1) return -1;
+        const originX = (width - shownW) / 2, originY = (height - shownH) / 2;
+        const normX = (px - originX) / shownW, normY = (py - originY) / shownH;
+        if (normX < 0 || normY < 0 || normX > 1 || normY > 1) return -1;
         for (let i = 0; i < rects.length; i++) {
-            const r = rects[i];
-            if (nx >= r[0] && nx <= r[0] + r[2] && ny >= r[1] && ny <= r[1] + r[3]) return i;
+            const rect = rects[i];
+            if (normX >= rect[0] && normX <= rect[0] + rect[2]
+                    && normY >= rect[1] && normY <= rect[1] + rect[3]) {
+                return i;
+            }
         }
         return -1;
     }
@@ -69,7 +70,6 @@ Item {
     Image { id: imgLightmapPrev; source: root.previewMode ? root.previewLightmapSource : root.lightmapPrevSource; smooth: true; asynchronous: false; cache: false; visible: false }
 
     ShaderEffect {
-        id: fx
         x: (root.width - root.shownW) / 2
         y: (root.height - root.shownH) / 2
         width: root.shownW
@@ -97,26 +97,29 @@ Item {
                    : Qt.ArrowCursor
         acceptedButtons: Qt.LeftButton | Qt.RightButton
         onPressed: (m) => {
-            const i = root.indexAt(m.x, m.y);
-            if (i < 0) return;
+            const keyIndex = root.indexAt(m.x, m.y);
+            if (keyIndex < 0) return;
+            const isLeftButton = m.button === Qt.LeftButton;
             if (root.keymapMode) {
-                if (m.button === Qt.LeftButton) root.keySelected(i);
+                if (isLeftButton) root.keySelected(keyIndex);
             } else if (root.previewMode) {
-                if (m.button === Qt.LeftButton) root.keyTriggered(i);
-            } else if (m.button === Qt.LeftButton && (root.eyedropperMode || (m.modifiers & Qt.AltModifier))) {
-                root.eyedropRequested(i);
+                if (isLeftButton) root.keyTriggered(keyIndex);
+            } else if (isLeftButton && (root.eyedropperMode || (m.modifiers & Qt.AltModifier))) {
+                root.eyedropRequested(keyIndex);
             } else {
                 root.strokeStarted();
-                if (m.button === Qt.RightButton) root.eraseRequested(i);
-                else root.paintRequested(i);
+                if (m.button === Qt.RightButton) root.eraseRequested(keyIndex);
+                else root.paintRequested(keyIndex);
             }
         }
         onPositionChanged: (m) => {
-            const i = root.indexAt(m.x, m.y);
-            if (i !== root.hoverIndex) root.hoverIndex = i;
-            if (!root.keymapMode && !root.previewMode && !root.eyedropperMode && !(m.modifiers & Qt.AltModifier) && pressed && i >= 0) {
-                if (m.buttons & Qt.LeftButton) root.paintRequested(i);
-                else if (m.buttons & Qt.RightButton) root.eraseRequested(i);
+            const keyIndex = root.indexAt(m.x, m.y);
+            if (keyIndex !== root.hoverIndex) root.hoverIndex = keyIndex;
+            const isPainting = !root.keymapMode && !root.previewMode && !root.eyedropperMode
+                && !(m.modifiers & Qt.AltModifier) && pressed && keyIndex >= 0;
+            if (isPainting) {
+                if (m.buttons & Qt.LeftButton) root.paintRequested(keyIndex);
+                else if (m.buttons & Qt.RightButton) root.eraseRequested(keyIndex);
             }
         }
         onExited: root.hoverIndex = -1
