@@ -189,22 +189,37 @@ jobs:
           git fetch --depth=1 origin "${GITHUB_SHA}"
           git checkout "${GITHUB_SHA}"
 
-      - name: Build Arch .pkg.tar.zst
+      - name: Build Arch .pkg.tar.zst and pacman repo database
         run: |
           PKGVER="${{ needs.meta.outputs.pkgver }}"
           useradd -m builder
           sed -i "s/^pkgver=.*/pkgver=${PKGVER}/" packaging/arch/PKGBUILD
           chown -R builder:builder .
           su - builder -c "cd '${PWD}/packaging/arch' && makepkg --noconfirm"
-          mkdir -p dist/out
+          mkdir -p dist/out dist/arch-repo
           cp packaging/arch/*.pkg.tar.zst dist/out/
-          ls -lh dist/out/
+          cp packaging/arch/*.pkg.tar.zst dist/arch-repo/
+          (
+            cd dist/arch-repo
+            repo-add linux-keyboards.db.tar.gz *.pkg.tar.zst
+            # Dereference symlinks to real files so GitHub Releases serves .db and .files directly
+            rm -f linux-keyboards.db linux-keyboards.files
+            cp linux-keyboards.db.tar.gz linux-keyboards.db
+            cp linux-keyboards.files.tar.gz linux-keyboards.files
+          )
+          ls -lh dist/out/ dist/arch-repo/
 
       - name: Upload Arch artifacts
         uses: actions/upload-artifact@v4
         with:
           name: dist-arch
           path: dist/out/*.pkg.tar.zst
+
+      - name: Upload Arch pacman repo artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-arch-repo
+          path: dist/arch-repo/*
 
   build-appimage:
     needs: meta
@@ -337,8 +352,7 @@ jobs:
     needs: [meta, build-deb, build-rpm, build-arch, build-appimage]
     runs-on: ubuntu-24.04
     steps:
-      - name: Checkout repository (for nightly tag update)
-        if: needs.meta.outputs.tag == 'nightly'
+      - name: Checkout repository (for rolling tag updates)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -346,14 +360,19 @@ jobs:
           git fetch --depth=1 origin "${GITHUB_SHA}"
           git checkout "${GITHUB_SHA}"
 
-      - name: Download all release artifacts
+      - name: Download release artifacts
         uses: actions/download-artifact@v4
         with:
-          path: dist/out
-          merge-multiple: true
+          pattern: dist-*
+          path: dist/all
 
-      - name: Generate checksums
+      - name: Assemble release directories
         run: |
+          mkdir -p dist/out dist/arch-repo
+          for d in dist/all/dist-deb dist/all/dist-rpm dist/all/dist-arch dist/all/dist-appimage; do
+            [ -d "$d" ] && cp -a "$d"/* dist/out/ || true
+          done
+          [ -d dist/all/dist-arch-repo ] && cp -a dist/all/dist-arch-repo/* dist/arch-repo/ || true
           (cd dist/out && sha256sum * > SHA256SUMS.txt)
           cat dist/out/SHA256SUMS.txt
 
@@ -376,3 +395,31 @@ jobs:
           body: ${{ needs.meta.outputs.body }}
           files: |
             dist/out/*
+
+      - name: Update rolling arch-repo tag and pacman repository release
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -f arch-repo "${GITHUB_SHA}"
+          git push -f origin refs/tags/arch-repo
+
+      - name: Publish Arch pacman repository
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: arch-repo
+          name: Arch pacman repository
+          prerelease: true
+          make_latest: false
+          generate_release_notes: false
+          body: |
+            Rolling pacman repository for Arch Linux (`x86_64`). Add to `/etc/pacman.conf`:
+
+            ```ini
+            [linux-keyboards]
+            SigLevel = Optional TrustAll
+            Server = https://github.com/${{ github.repository }}/releases/download/arch-repo
+            ```
+
+            Then install and update with `sudo pacman -Syu linux-keyboards`.
+          files: |
+            dist/arch-repo/*

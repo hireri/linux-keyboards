@@ -4,7 +4,9 @@ A native Qt desktop app for controlling keyboard lighting, effects, keymaps, and
 
 ![Linux Keyboards UI](app/screenshots/windows-ui.png)
 
-I made this for me and my friends. Support is limited to QMK/VIA, ByteTech/AULA Hall-Effect, and Epomaker Galaxy 70 — see [the presets repo](https://github.com/hireri/linux-keyboard-presets) for supported boards.
+I made this for me and my friends. **QMK/VIA** is built into the app; proprietary protocol drivers (`galaxy70`, `bytetech_he`, etc.), layouts, and art packs live in [linux-keyboard-presets](https://github.com/hireri/linux-keyboard-presets) and are fetched on demand (with a SHA-256 confirmation prompt for driver binaries).
+
+I'm also not a super C++ dev and a good chunk of the frontend was slopped up (and reviewed)
 
 ## Installing
 
@@ -12,14 +14,18 @@ Native packages link against your system Qt 6 so your desktop Qt theme (Darkly, 
 
 Grab the package for your distro from [GitHub Releases](https://github.com/hireri/linux-keyboards/releases):
 
-- **Arch / CachyOS / EndeavourOS:**
-  ```bash
-  sudo pacman -U linux-keyboards-*.pkg.tar.zst
+- **Arch / CachyOS / EndeavourOS (pacman repo with automatic `pacman -Syu` updates):**
+  Add to `/etc/pacman.conf`:
+  ```ini
+  [linux-keyboards]
+  SigLevel = Optional TrustAll
+  Server = https://github.com/hireri/linux-keyboards/releases/download/arch-repo
   ```
-  Or build locally from this repo with the included [PKGBUILD](packaging/arch/PKGBUILD):
+  Then install (and update normally via `pacman -Syu` / `yay`):
   ```bash
-  cd packaging/arch && makepkg -si
+  sudo pacman -Syu linux-keyboards
   ```
+  Or install a single release directly with `sudo pacman -U linux-keyboards-*.pkg.tar.zst`, or build locally with [PKGBUILD](packaging/arch/PKGBUILD) (`cd packaging/arch && makepkg -si`).
 - **Debian / Ubuntu / Mint / Pop!_OS:**
   ```bash
   sudo apt install ./linux-keyboards_*.deb
