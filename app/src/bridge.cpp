@@ -58,6 +58,60 @@ QString configRoot() {
     return dir;
 }
 
+QString deviceIdHex(uint16_t vid, uint16_t pid) {
+    return QStringLiteral("%1_%2")
+        .arg(vid, 4, 16, QLatin1Char('0'))
+        .arg(pid, 4, 16, QLatin1Char('0'))
+        .toLower();
+}
+
+std::pair<double, double> layoutExtent(const std::vector<g70::KeySpec> &layout) {
+    double maxX = 1.0, maxY = 1.0;
+    for (const auto &k : layout) {
+        maxX = std::max(maxX, k.x + k.w);
+        maxY = std::max(maxY, k.y + k.h);
+    }
+    return {maxX, maxY};
+}
+
+std::array<double, 4> keyRectFor(const g70::ArtPack &artPack, const g70::KeySpec &key,
+                                 double maxX, double maxY) {
+    const auto it = artPack.keyRects.find(key.slot);
+    if (it != artPack.keyRects.end()) return it->second;
+    return {key.x / maxX, key.y / maxY, key.w / maxX, key.h / maxY};
+}
+
+QStringList keycodeLabels(const std::vector<uint16_t> &codes) {
+    QStringList labels;
+    labels.reserve(int(codes.size()));
+    for (uint16_t kc : codes) {
+        labels << QString::fromStdString(g70::ViaBackend::keycodeLabel(kc));
+    }
+    return labels;
+}
+
+QProcessEnvironment sanitizedBuildEnvironment() {
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    const QString appImageDir = env.value(QStringLiteral("APPDIR"));
+    if (appImageDir.isEmpty()) return env;
+
+    const QString ld = env.value(QStringLiteral("LD_LIBRARY_PATH"));
+    if (!ld.isEmpty()) {
+        QStringList kept;
+        for (const QString &p : ld.split(QLatin1Char(':'), Qt::SkipEmptyParts)) {
+            if (!p.startsWith(appImageDir)) kept << p;
+        }
+        if (kept.isEmpty()) env.remove(QStringLiteral("LD_LIBRARY_PATH"));
+        else env.insert(QStringLiteral("LD_LIBRARY_PATH"), kept.join(QLatin1Char(':')));
+    }
+    env.remove(QStringLiteral("QT_PLUGIN_PATH"));
+    env.remove(QStringLiteral("QML2_IMPORT_PATH"));
+    env.remove(QStringLiteral("QML_IMPORT_PATH"));
+    env.remove(QStringLiteral("PYTHONHOME"));
+    env.remove(QStringLiteral("PYTHONPATH"));
+    return env;
+}
+
 }  // namespace
 
 LutProvider::LutProvider(Bridge *bridge) : QQuickImageProvider(QQuickImageProvider::Image), bridge_(bridge) {}
@@ -113,9 +167,67 @@ Bridge::Bridge(QObject *parent)
     connect(&presetsWatcher_, &QFileSystemWatcher::directoryChanged, this, [this] {
         emit presetsFolderChanged();
     });
+    migrateLegacyCachedPresets();
     updatePresetsWatcher();
 
     thread_ = std::thread(&Bridge::workerLoop, this);
+}
+
+void Bridge::migrateLegacyCachedPresets() {
+    const QString legacyRootPath = g70::DefinitionFetcher::cachedPresetsDir();
+    const QString destRootPath = keyboardsDir();
+    QDir legacyRoot(legacyRootPath);
+    if (!legacyRoot.exists()) return;
+
+    QDir().mkpath(destRootPath);
+    const QStringList dirs = legacyRoot.entryList(QDir::Dirs | QDir::NoDotAndDotDot);
+    for (const QString &entry : dirs) {
+        const QString srcDir = legacyRoot.filePath(entry);
+        if (!QFileInfo::exists(srcDir + QStringLiteral("/manifest.json"))) continue;
+
+        const QString dstDir = destRootPath + QLatin1Char('/') + entry;
+        if (QFileInfo::exists(dstDir + QStringLiteral("/manifest.json"))) {
+            QDir(srcDir).removeRecursively();
+            continue;
+        }
+        QDir().mkpath(dstDir);
+        bool allCopied = true;
+        for (const QFileInfo &fi : QDir(srcDir).entryInfoList(QDir::Files | QDir::NoDotAndDotDot)) {
+            const QString dstFile = dstDir + QLatin1Char('/') + fi.fileName();
+            QFile::remove(dstFile);
+            if (!QFile::copy(fi.absoluteFilePath(), dstFile)) allCopied = false;
+        }
+        if (allCopied) {
+            QFile marker(dstDir + QStringLiteral("/.online"));
+            if (marker.open(QIODevice::WriteOnly | QIODevice::Truncate)) marker.write("1");
+            QDir(srcDir).removeRecursively();
+        }
+    }
+}
+
+void Bridge::setProgress(const QString &message, double progress) {
+    onMain(this, [this, message, progress] {
+        busyMessage_ = message;
+        busyProgress_ = progress;
+        emit busyProgressChanged();
+        emit statusChanged(message);
+    });
+}
+
+void Bridge::setPresetDownload(bool active, double progress) {
+    onMain(this, [this, active, progress] {
+        presetDownloading_ = active;
+        presetDownloadProgress_ = progress;
+        emit presetDownloadChanged();
+    });
+}
+
+void Bridge::setPendingDriver(const QVariantMap &info) {
+    onMain(this, [this, info] {
+        if (pendingDriver_ == info) return;
+        pendingDriver_ = info;
+        emit pendingDriverChanged();
+    });
 }
 
 Bridge::~Bridge() {
@@ -218,7 +330,9 @@ void Bridge::setPresetsRepoUrl(const QString &url) {
 
 void Bridge::fetchOnlineDefinitions(bool forceRefresh) {
     const QString repoUrl = presetsRepoUrl_;
-    submit(QStringLiteral("fetch_online"), [this, repoUrl, forceRefresh]() -> QString {
+    const QString destRoot = keyboardsDir();
+    submit(QStringLiteral("fetch_online"), [this, repoUrl, destRoot, forceRefresh]() -> QString {
+        setProgress(QStringLiteral("Scanning USB devices…"), -1.0);
         hid_init();
         hid_device_info *head = hid_enumerate(0, 0);
         std::set<std::pair<uint16_t, uint16_t>> seen;
@@ -234,39 +348,53 @@ void Bridge::fetchOnlineDefinitions(bool forceRefresh) {
 
         // Refresh index.json once upfront so per-device preset lookups make zero 404 requests.
         if (!repoUrl.isEmpty()) {
+            setProgress(QStringLiteral("Checking online preset index…"), -1.0);
             g70::DefinitionFetcher::fetchRemoteIndex(repoUrl, forceRefresh);
         }
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            dismissedDrivers_.clear();
+            promptedDrivers_.clear();
+        }
 
+        const int totalSteps = int(viaCandidates.size() + seen.size());
+        int completedSteps = 0;
         int fetchedVia = 0;
         int fetchedPresets = 0;
         for (const auto &vp : viaCandidates) {
+            if (totalSteps > 0) {
+                setProgress(QStringLiteral("Checking VIA definitions…"),
+                            double(completedSteps) / double(totalSteps));
+            }
             if (!g70::DefinitionFetcher::fetchViaDefinition(vp.first, vp.second, forceRefresh).isEmpty()) {
                 ++fetchedVia;
             }
+            ++completedSteps;
         }
         for (const auto &vp : seen) {
-            const QString id = QStringLiteral("%1_%2")
-                .arg(vp.first, 4, 16, QLatin1Char('0'))
-                .arg(vp.second, 4, 16, QLatin1Char('0'))
-                .toLower();
+            if (totalSteps > 0) {
+                setProgress(QStringLiteral("Checking online presets…"),
+                            double(completedSteps) / double(totalSteps));
+            }
+            const QString id = deviceIdHex(vp.first, vp.second);
             if (!repoUrl.isEmpty() &&
-                !g70::DefinitionFetcher::fetchRemotePreset(id.toStdString(), repoUrl, false).isEmpty()) {
-                if (forceRefresh) {
-                    g70::DefinitionFetcher::fetchRemotePreset(id.toStdString(), repoUrl, true);
-                }
+                !g70::DefinitionFetcher::fetchRemotePreset(id.toStdString(), repoUrl, forceRefresh, destRoot).isEmpty()) {
                 ++fetchedPresets;
             }
+            ++completedSteps;
         }
 
+        setProgress(QStringLiteral("Checking compatible drivers…"), 1.0);
         onMain(this, [this] {
+            emit presetsFolderChanged();
             reloadPresets();
-            refresh();
+            refresh(true);
         });
 
         if (fetchedVia == 0 && fetchedPresets == 0) {
-            return QStringLiteral("No new online definitions found for plugged-in USB devices");
+            return QStringLiteral("No new online presets found for plugged-in USB devices");
         }
-        return QStringLiteral("Cached %1 VIA definition(s) and %2 preset(s)")
+        return QStringLiteral("Downloaded %1 VIA definition(s) and %2 preset(s)")
             .arg(fetchedVia).arg(fetchedPresets);
     });
 }
@@ -274,8 +402,16 @@ void Bridge::fetchOnlineDefinitions(bool forceRefresh) {
 void Bridge::approveDriverInstall(const QString &backend) {
     const std::string key = backend.trimmed().toLower().toStdString();
     if (key.empty()) return;
+    const QString qBackend = QString::fromStdString(key);
     const QString repoUrl = presetsRepoUrl_;
-    submit(QStringLiteral("install_driver"), [this, key, repoUrl]() -> QString {
+
+    driverInstalling_ = true;
+    driverInstallError_.clear();
+    cancelDriverDownload_.store(false);
+    emit driverInstallStateChanged();
+
+    submit(QStringLiteral("install_driver"), [this, key, qBackend, repoUrl]() -> QString {
+        setProgress(QStringLiteral("Fetching driver metadata…"), -1.0);
         g70::DriverReleaseInfo info;
         {
             std::lock_guard<std::mutex> lk(mu_);
@@ -283,21 +419,58 @@ void Bridge::approveDriverInstall(const QString &backend) {
             if (it != pendingDrivers_.end()) info = it->second;
         }
         if (!info.valid()) {
-            info = g70::DefinitionFetcher::fetchDriverInfo(QString::fromStdString(key), repoUrl, true);
+            info = g70::DefinitionFetcher::fetchDriverInfo(qBackend, repoUrl, true);
         }
+
+        const qint64 expectedSize = info.size;
+        setProgress(QStringLiteral("Downloading lk-driver-%1…").arg(qBackend), 0.0);
         QString err;
-        const QString installed = g70::DefinitionFetcher::downloadDriverBinary(info, &err);
+        const QString installed = g70::DefinitionFetcher::downloadDriverBinary(
+            info, &err,
+            [this, qBackend, expectedSize](qint64 received, qint64 total) {
+                const qint64 denom = total > 0 ? total : expectedSize;
+                if (denom > 0) {
+                    const double ratio = std::clamp(double(received) / double(denom), 0.0, 1.0);
+                    const int pct = int(std::round(ratio * 100.0));
+                    setProgress(QStringLiteral("Downloading lk-driver-%1… (%2%)").arg(qBackend).arg(pct), ratio);
+                } else {
+                    setProgress(QStringLiteral("Downloading lk-driver-%1…").arg(qBackend), -1.0);
+                }
+            },
+            &cancelDriverDownload_);
         if (installed.isEmpty()) {
-            throw g70::DeviceError(err.isEmpty() ? "Driver download failed" : err.toStdString());
+            const bool cancelled = cancelDriverDownload_.load();
+            const QString msg = err.isEmpty() ? QStringLiteral("Driver download failed") : err;
+            onMain(this, [this, cancelled, msg] {
+                driverInstalling_ = false;
+                driverInstallError_ = cancelled ? QString() : msg;
+                emit driverInstallStateChanged();
+            });
+            if (cancelled) return QStringLiteral("Driver download cancelled");
+            throw g70::DeviceError(msg.toStdString());
         }
+
+        setProgress(QStringLiteral("Verifying SHA-256 checksum & connecting…"), 1.0);
         {
             std::lock_guard<std::mutex> lk(mu_);
             dismissedDrivers_.erase(key);
             promptedDrivers_.erase(key);
+            pendingDrivers_.erase(key);
         }
-        onMain(this, [this] { refresh(); });
-        return QStringLiteral("Installed & verified driver %1").arg(QString::fromStdString(key));
+        setPendingDriver({});
+        onMain(this, [this] {
+            driverInstalling_ = false;
+            driverInstallError_.clear();
+            emit driverInstallStateChanged();
+            emit presetsFolderChanged();
+            refresh(false);
+        });
+        return QStringLiteral("Installed & verified driver %1").arg(qBackend);
     });
+}
+
+void Bridge::cancelDriverInstall() {
+    cancelDriverDownload_.store(true);
 }
 
 void Bridge::dismissDriverInstall(const QString &backend) {
@@ -306,23 +479,33 @@ void Bridge::dismissDriverInstall(const QString &backend) {
     dismissedDrivers_.insert(key);
 }
 
+void Bridge::reopenDriverPrompt() {
+    if (pendingDriver_.isEmpty()) {
+        refresh(true);
+        return;
+    }
+    driverInstallError_.clear();
+    emit driverInstallStateChanged();
+    emit driverInstallPrompt(
+        pendingDriver_.value(QStringLiteral("backend")).toString(),
+        pendingDriver_.value(QStringLiteral("boardName")).toString(),
+        pendingDriver_.value(QStringLiteral("deviceId")).toString(),
+        pendingDriver_.value(QStringLiteral("sha256")).toString(),
+        pendingDriver_.value(QStringLiteral("sizeBytes")).toLongLong(),
+        pendingDriver_.value(QStringLiteral("previewImageUrl")).toString());
+}
+
 void Bridge::reloadPresets() {
     if (!active_) return;
     artPack_ = g70::ArtPack::resolve(info_.id, forceGeneric_, customPresetsDir_);
     ++artVersion_;
 
     const auto &L = active_->layout();
-    double maxX = 1.0, maxY = 1.0;
-    for (const auto &k : L) {
-        maxX = std::max(maxX, k.x + k.w);
-        maxY = std::max(maxY, k.y + k.h);
-    }
+    const auto [maxX, maxY] = layoutExtent(L);
     keyRects_.clear();
     keyRects_.reserve(L.size());
     for (const auto &k : L) {
-        auto it = artPack_.keyRects.find(k.slot);
-        if (it != artPack_.keyRects.end()) keyRects_.push_back(it->second);
-        else keyRects_.push_back({k.x / maxX, k.y / maxY, k.w / maxX, k.h / maxY});
+        keyRects_.push_back(keyRectFor(artPack_, k, maxX, maxY));
     }
     rebuildLut();
     emit deviceChanged();
@@ -346,14 +529,23 @@ void Bridge::activateBackend(g70::KeyboardBackend *backend, bool offline) {
     ++artVersion_;
 
     // On-the-fly preset fetch: if a real keyboard connects without a local art pack,
-    // check index.json and download only this keyboard's preset in the background (cached + miss-marked).
+    // check index.json and download only this keyboard's preset in the background into keyboardsDir().
     if (!offline && !info_.id.empty() && !artPack_.valid && !presetsRepoUrl_.isEmpty()) {
         const std::string devId = info_.id;
         const QString repoUrl = presetsRepoUrl_;
-        submit(QStringLiteral("auto_fetch_preset"), [this, devId, repoUrl]() -> QString {
-            const QString dir = g70::DefinitionFetcher::fetchRemotePreset(devId, repoUrl, false);
+        const QString destRoot = keyboardsDir();
+        submit(QStringLiteral("auto_fetch_preset"), [this, devId, repoUrl, destRoot]() -> QString {
+            setPresetDownload(true, -1.0);
+            const QString dir = g70::DefinitionFetcher::fetchRemotePreset(
+                devId, repoUrl, false, destRoot,
+                [this](qint64 done, qint64 total) {
+                    const double ratio = total > 0 ? std::clamp(double(done) / double(total), 0.0, 1.0) : -1.0;
+                    setPresetDownload(true, ratio);
+                });
+            setPresetDownload(false, -1.0);
             if (dir.isEmpty()) return {};
             onMain(this, [this, devId] {
+                emit presetsFolderChanged();
                 if (active_ && info_.id == devId) {
                     reloadPresets();
                 }
@@ -363,11 +555,7 @@ void Bridge::activateBackend(g70::KeyboardBackend *backend, bool offline) {
     }
 
     const auto &L = active_->layout();
-    double maxX = 1.0, maxY = 1.0;
-    for (const auto &k : L) {
-        maxX = std::max(maxX, k.x + k.w);
-        maxY = std::max(maxY, k.y + k.h);
-    }
+    const auto [maxX, maxY] = layoutExtent(L);
 
     keySlots_.clear();
     keyPos_.clear();
@@ -379,12 +567,7 @@ void Bridge::activateBackend(g70::KeyboardBackend *backend, bool offline) {
     for (const auto &k : L) {
         keySlots_.push_back(k.slot);
         keyPos_.push_back({k.slot, clamp01((k.x + k.w * 0.5) / maxX), clamp01((k.y + k.h * 0.5) / maxY)});
-        auto it = artPack_.keyRects.find(k.slot);
-        if (it != artPack_.keyRects.end()) {
-            keyRects_.push_back(it->second);
-        } else {
-            keyRects_.push_back({k.x / maxX, k.y / maxY, k.w / maxX, k.h / maxY});
-        }
+        keyRects_.push_back(keyRectFor(artPack_, k, maxX, maxY));
     }
 
     keyColors_ = active_->defaultPerKeyColors();
@@ -523,17 +706,11 @@ void Bridge::openOfflinePreset(const QString &deviceId) {
 
     if (hasPreset && !preset.layout.empty()) {
         offlineLayout_ = preset.layout;
-        double maxX = 1.0, maxY = 1.0;
-        for (const auto &k : offlineLayout_) {
-            maxX = std::max(maxX, k.x + k.w);
-            maxY = std::max(maxY, k.y + k.h);
-        }
+        const auto [maxX, maxY] = layoutExtent(offlineLayout_);
         for (const auto &k : offlineLayout_) {
             keySlots_.push_back(k.slot);
             keyPos_.push_back({k.slot, clamp01((k.x + k.w * 0.5) / maxX), clamp01((k.y + k.h * 0.5) / maxY)});
-            auto it = artPack_.keyRects.find(k.slot);
-            if (it != artPack_.keyRects.end()) keyRects_.push_back(it->second);
-            else keyRects_.push_back({k.x / maxX, k.y / maxY, k.w / maxX, k.h / maxY});
+            keyRects_.push_back(keyRectFor(artPack_, k, maxX, maxY));
             keyColors_.push_back({10, 132, 255});
         }
     } else {
@@ -724,14 +901,10 @@ QVariantList Bridge::installedPresets() const {
     QVariantList list;
     QSet<QString> seen;
 
-    const QString appDir = QCoreApplication::applicationDirPath();
     const QString localRoot = keyboardsDir();
-    const QStringList repoRoots = {
-        QDir::cleanPath(appDir + QStringLiteral("/../../../linux-keyboard-presets/keyboards")),
-        QDir::cleanPath(appDir + QStringLiteral("/../../linux-keyboard-presets/keyboards")),
-    };
+    const QString cachedRoot = g70::DefinitionFetcher::cachedPresetsDir();
 
-    auto scanRoot = [&](const QString &rootPath, bool isLocal) {
+    auto scanRoot = [&](const QString &rootPath, bool isLocal, bool isCached) {
         QDir root(rootPath);
         if (!root.exists()) return;
 
@@ -753,15 +926,7 @@ QVariantList Bridge::installedPresets() const {
             if (seen.contains(id)) continue;
             seen.insert(id);
 
-            bool hasRepoMatch = !isLocal;
-            if (isLocal) {
-                for (const QString &rr : repoRoots) {
-                    if (QDir(rr + QLatin1Char('/') + id).exists()) {
-                        hasRepoMatch = true;
-                        break;
-                    }
-                }
-            }
+            const bool isDownloaded = isCached || QFileInfo::exists(d.filePath(QStringLiteral(".online")));
 
             QVariantMap item;
             item[QStringLiteral("id")] = id;
@@ -774,7 +939,8 @@ QVariantList Bridge::installedPresets() const {
             item[QStringLiteral("ledOrientation")] = m.value(QStringLiteral("ledOrientation")).toString(QStringLiteral("south"));
             item[QStringLiteral("dir")] = dirPath;
             item[QStringLiteral("isLocalOverride")] = isLocal;
-            item[QStringLiteral("overridesRepo")] = isLocal && hasRepoMatch;
+            item[QStringLiteral("isCachedOnline")] = isDownloaded;
+            item[QStringLiteral("overridesRepo")] = false;
             item[QStringLiteral("baseImage")] = QFileInfo::exists(artBasePath) ? artBasePath : QString();
             item[QStringLiteral("viaJson")] = QFileInfo::exists(d.filePath(QStringLiteral("via.json")))
                                             ? d.filePath(QStringLiteral("via.json")) : QString();
@@ -798,23 +964,103 @@ QVariantList Bridge::installedPresets() const {
         }
     };
 
-    // Local overrides always take precedence over presets-repo entries
-    scanRoot(localRoot, true);
-    for (const QString &rr : repoRoots) scanRoot(rr, false);
+    // App keyboards folder first, then legacy online cache fallback
+    scanRoot(localRoot, true, false);
+    scanRoot(cachedRoot, false, true);
+    return list;
+}
+
+QVariantList Bridge::installedDrivers() const {
+    QVariantList list;
+    const QDir driversDir(g70::DefinitionFetcher::cachedDriversDir());
+    if (!driversDir.exists()) return list;
+
+    const QString prefix = QStringLiteral("lk-driver-");
+    const QFileInfoList entries = driversDir.entryInfoList(QDir::Files | QDir::NoDotAndDotDot, QDir::Name);
+    for (const QFileInfo &fileInfo : entries) {
+        const QString fileName = fileInfo.fileName();
+        if (!fileName.startsWith(prefix) || fileName.endsWith(QStringLiteral(".tmp"))) continue;
+
+        const QString backend = fileName.mid(prefix.size());
+        const QString approvedSha = QSettings()
+            .value(QStringLiteral("drivers/approvedSha256/") + backend)
+            .toString();
+
+        QVariantMap item;
+        item[QStringLiteral("backend")] = backend;
+        item[QStringLiteral("filename")] = fileName;
+        item[QStringLiteral("path")] = fileInfo.absoluteFilePath();
+        item[QStringLiteral("sizeBytes")] = fileInfo.size();
+        item[QStringLiteral("sha256")] = approvedSha;
+        list.push_back(item);
+    }
     return list;
 }
 
 bool Bridge::removeLocalPresetOverride(const QString &deviceId) {
     const QString id = deviceId.trimmed().toLower();
     if (id.isEmpty() || id.contains(QLatin1Char('/')) || id.contains(QStringLiteral(".."))) return false;
-    QDir target(keyboardsDir() + QLatin1Char('/') + id);
-    if (!target.exists()) return false;
-    const bool ok = target.removeRecursively();
-    if (ok) {
-        reloadPresets();
-        emit presetsFolderChanged();
+
+    bool removed = false;
+    QDir localTarget(keyboardsDir() + QLatin1Char('/') + id);
+    if (localTarget.exists()) {
+        removed = localTarget.removeRecursively();
+    } else {
+        QDir cachedTarget(g70::DefinitionFetcher::cachedPresetsDir() + QLatin1Char('/') + id);
+        if (cachedTarget.exists()) {
+            removed = cachedTarget.removeRecursively();
+        }
+        QFile::remove(g70::DefinitionFetcher::cachedPresetsDir() + QLatin1Char('/') + id + QStringLiteral(".miss"));
     }
-    return ok;
+
+    if (removed) {
+        reloadPresets();
+        onMain(this, [this] { emit presetsFolderChanged(); });
+    }
+    return removed;
+}
+
+bool Bridge::removeDriver(const QString &backend) {
+    const QString key = backend.trimmed().toLower();
+    if (key.isEmpty() || key.contains(QLatin1Char('/')) || key.contains(QStringLiteral(".."))) return false;
+
+    const std::string stdKey = key.toStdString();
+    const QString binPath = g70::DefinitionFetcher::cachedDriversDir() + QStringLiteral("/lk-driver-") + key;
+    if (!QFileInfo::exists(binPath)) return false;
+
+    // Detach UI from this backend on the main thread before tearing down the process on the worker thread.
+    if (active_ && info_.backend == stdKey && !offlinePreview_) {
+        clearBackend();
+    }
+
+    const bool removed = QFile::remove(binPath);
+    if (!removed) return false;
+
+    QSettings().remove(QStringLiteral("drivers/approvedSha256/") + key);
+
+    // Tear down and erase ProcessBackend on the worker thread so housekeeping() never dereferences a freed backend.
+    submit(QStringLiteral("remove_driver"), [this, stdKey, key]() -> QString {
+        processBackends_.erase(stdKey);
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            promptedDrivers_.erase(stdKey);
+            dismissedDrivers_.erase(stdKey);
+            pendingDrivers_.erase(stdKey);
+        }
+        onMain(this, [this] {
+            emit presetsFolderChanged();
+            refresh(false);
+        });
+        return QStringLiteral("Removed driver %1").arg(key);
+    });
+    onMain(this, [this] { emit presetsFolderChanged(); });
+    return true;
+}
+
+void Bridge::openDriversFolder() const {
+    const QString dir = g70::DefinitionFetcher::cachedDriversDir();
+    QDir().mkpath(dir);
+    QDesktopServices::openUrl(QUrl::fromLocalFile(dir));
 }
 
 static QString normalizeHex4(const QString &raw) {
@@ -895,14 +1141,13 @@ void Bridge::compilePreset(const QVariantMap &spec) {
         emit presetBuildLog(QStringLiteral("Copied via.json"));
     }
 
-    // Preserve existing manifest fields (hid, capabilities, keys) and layout.json from local or repo preset
+    // Preserve existing manifest fields (hid, capabilities, keys) and layout.json from local preset
     QJsonObject manifest;
-    const QString appDir = QCoreApplication::applicationDirPath();
     const QStringList baseCandidates = {
         presetDir,
-        QDir::cleanPath(appDir + QStringLiteral("/../../../linux-keyboard-presets/keyboards/") + devId),
-        QDir::cleanPath(appDir + QStringLiteral("/../../linux-keyboard-presets/keyboards/") + devId),
+        g70::DefinitionFetcher::cachedPresetsDir() + QLatin1Char('/') + devId,
     };
+    QFile::remove(presetDir + QStringLiteral("/.online"));
     for (const QString &cand : baseCandidates) {
         if (manifest.isEmpty()) {
             QFile existingMf(cand + QStringLiteral("/manifest.json"));
@@ -994,25 +1239,7 @@ void Bridge::compilePreset(const QVariantMap &spec) {
 
     // Inside an AppImage, strip APPDIR entries from LD_LIBRARY_PATH and Qt/Python env
     // so host python3 + pillow/numpy/scipy don't load incompatible bundled shared libraries.
-    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
-    const QString appImageDir = env.value(QStringLiteral("APPDIR"));
-    if (!appImageDir.isEmpty()) {
-        const QString ld = env.value(QStringLiteral("LD_LIBRARY_PATH"));
-        if (!ld.isEmpty()) {
-            QStringList kept;
-            for (const QString &p : ld.split(QLatin1Char(':'), Qt::SkipEmptyParts)) {
-                if (!p.startsWith(appImageDir)) kept << p;
-            }
-            if (kept.isEmpty()) env.remove(QStringLiteral("LD_LIBRARY_PATH"));
-            else env.insert(QStringLiteral("LD_LIBRARY_PATH"), kept.join(QLatin1Char(':')));
-        }
-        env.remove(QStringLiteral("QT_PLUGIN_PATH"));
-        env.remove(QStringLiteral("QML2_IMPORT_PATH"));
-        env.remove(QStringLiteral("QML_IMPORT_PATH"));
-        env.remove(QStringLiteral("PYTHONHOME"));
-        env.remove(QStringLiteral("PYTHONPATH"));
-    }
-    buildProc_->setProcessEnvironment(env);
+    buildProc_->setProcessEnvironment(sanitizedBuildEnvironment());
 
     emit presetBuildLog(QStringLiteral("Running python3 build_art.py %1 …").arg(presetDir));
     buildProc_->start(QStringLiteral("python3"), {scriptPath, presetDir});
@@ -1177,6 +1404,26 @@ QString Bridge::sessionFilePath() const {
     return dir + QLatin1Char('/') + deviceId() + QStringLiteral(".json");
 }
 
+bool Bridge::readProfilesFile(QJsonObject &out) const {
+    QFile f(profilesFilePath());
+    if (!f.open(QIODevice::ReadOnly)) return false;
+    out = QJsonDocument::fromJson(f.readAll()).object();
+    return true;
+}
+
+void Bridge::writeProfilesFile(const QJsonObject &root) const {
+    QFile wf(profilesFilePath());
+    if (wf.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        wf.write(QJsonDocument(root).toJson(QJsonDocument::Indented));
+    }
+}
+
+QJsonArray Bridge::colorHexArray() const {
+    QJsonArray cols;
+    for (const auto &c : keyColors_) cols.append(hexOf(c));
+    return cols;
+}
+
 void Bridge::refreshProfileList() {
     profileNames_.clear();
     activeProfile_.clear();
@@ -1184,9 +1431,8 @@ void Bridge::refreshProfileList() {
         emit profilesChanged();
         return;
     }
-    QFile f(profilesFilePath());
-    if (f.open(QIODevice::ReadOnly)) {
-        const QJsonObject root = QJsonDocument::fromJson(f.readAll()).object();
+    QJsonObject root;
+    if (readProfilesFile(root)) {
         const QJsonObject profiles = root.value(QStringLiteral("profiles")).toObject();
         profileNames_ = profiles.keys();
         profileNames_.sort(Qt::CaseInsensitive);
@@ -1206,9 +1452,7 @@ QVariantMap Bridge::loadSessionState() const {
 void Bridge::saveSessionState(const QVariantMap &state) {
     if (!active_ || info_.id.empty() || !restoreSession_) return;
     QJsonObject obj = QJsonObject::fromVariantMap(state);
-    QJsonArray cols;
-    for (const auto &c : keyColors_) cols.append(hexOf(c));
-    obj.insert(QStringLiteral("colors"), cols);
+    obj.insert(QStringLiteral("colors"), colorHexArray());
 
     QFile f(sessionFilePath());
     if (f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
@@ -1221,25 +1465,15 @@ void Bridge::saveProfile(const QString &name, const QVariantMap &state) {
     if (!active_ || info_.id.empty() || clean.isEmpty()) return;
 
     QJsonObject root;
-    {
-        QFile rf(profilesFilePath());
-        if (rf.open(QIODevice::ReadOnly)) {
-            root = QJsonDocument::fromJson(rf.readAll()).object();
-        }
-    }
+    readProfilesFile(root);
     QJsonObject profiles = root.value(QStringLiteral("profiles")).toObject();
     QJsonObject entry = QJsonObject::fromVariantMap(state);
-    QJsonArray cols;
-    for (const auto &c : keyColors_) cols.append(hexOf(c));
-    entry.insert(QStringLiteral("colors"), cols);
+    entry.insert(QStringLiteral("colors"), colorHexArray());
     profiles.insert(clean, entry);
     root.insert(QStringLiteral("profiles"), profiles);
     root.insert(QStringLiteral("active"), clean);
 
-    QFile wf(profilesFilePath());
-    if (wf.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
-        wf.write(QJsonDocument(root).toJson(QJsonDocument::Indented));
-    }
+    writeProfilesFile(root);
     refreshProfileList();
     activeProfile_ = clean;
     emit profilesChanged();
@@ -1247,9 +1481,8 @@ void Bridge::saveProfile(const QString &name, const QVariantMap &state) {
 
 QVariantMap Bridge::loadProfile(const QString &name) {
     if (!active_ || info_.id.empty()) return {};
-    QFile f(profilesFilePath());
-    if (!f.open(QIODevice::ReadOnly)) return {};
-    QJsonObject root = QJsonDocument::fromJson(f.readAll()).object();
+    QJsonObject root;
+    if (!readProfilesFile(root)) return {};
     const QJsonObject profiles = root.value(QStringLiteral("profiles")).toObject();
     if (!profiles.contains(name)) return {};
 
@@ -1267,10 +1500,7 @@ QVariantMap Bridge::loadProfile(const QString &name) {
     }
 
     root.insert(QStringLiteral("active"), name);
-    QFile wf(profilesFilePath());
-    if (wf.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
-        wf.write(QJsonDocument(root).toJson(QJsonDocument::Indented));
-    }
+    writeProfilesFile(root);
     activeProfile_ = name;
     emit profilesChanged();
     return entry.toVariantMap();
@@ -1278,19 +1508,15 @@ QVariantMap Bridge::loadProfile(const QString &name) {
 
 void Bridge::deleteProfile(const QString &name) {
     if (!active_ || info_.id.empty() || name.isEmpty()) return;
-    QFile rf(profilesFilePath());
-    if (!rf.open(QIODevice::ReadOnly)) return;
-    QJsonObject root = QJsonDocument::fromJson(rf.readAll()).object();
+    QJsonObject root;
+    if (!readProfilesFile(root)) return;
     QJsonObject profiles = root.value(QStringLiteral("profiles")).toObject();
     profiles.remove(name);
     root.insert(QStringLiteral("profiles"), profiles);
     if (root.value(QStringLiteral("active")).toString() == name) {
         root.remove(QStringLiteral("active"));
     }
-    QFile wf(profilesFilePath());
-    if (wf.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
-        wf.write(QJsonDocument(root).toJson(QJsonDocument::Indented));
-    }
+    writeProfilesFile(root);
     refreshProfileList();
 }
 
@@ -1554,9 +1780,6 @@ QVariantList Bridge::commonKeycodes() const {
 QStringList Bridge::presetsSearchRoots() const {
     QStringList roots;
     roots << g70::ArtPack::keyboardsDir(customPresetsDir_);
-    const QString appDir = QCoreApplication::applicationDirPath();
-    roots << QDir::cleanPath(appDir + QStringLiteral("/../../../linux-keyboard-presets/keyboards"));
-    roots << QDir::cleanPath(appDir + QStringLiteral("/../../linux-keyboard-presets/keyboards"));
     roots << g70::DefinitionFetcher::cachedPresetsDir();
     return roots;
 }
@@ -1567,16 +1790,12 @@ g70::KeyboardBackend *Bridge::probeAnyBackend() {
     std::set<std::string> pluggedIds;
     for (hid_device_info *p = head; p; p = p->next) {
         if (p->vendor_id == 0 && p->product_id == 0) continue;
-        const QString id = QStringLiteral("%1_%2")
-            .arg(p->vendor_id, 4, 16, QLatin1Char('0'))
-            .arg(p->product_id, 4, 16, QLatin1Char('0'))
-            .toLower();
-        pluggedIds.insert(id.toStdString());
+        pluggedIds.insert(deviceIdHex(p->vendor_id, p->product_id).toStdString());
     }
     if (head) hid_free_enumeration(head);
 
     // Build a quick lookup map from index.json (cached) for boards without local presets yet
-    struct IndexEntry { std::string backend; QString name; };
+    struct IndexEntry { std::string backend; QString name; QString relPath; bool hasArtPack = false; };
     std::map<std::string, IndexEntry> indexMap;
     if (!presetsRepoUrl_.isEmpty()) {
         const QByteArray idxBytes = g70::DefinitionFetcher::fetchRemoteIndex(presetsRepoUrl_, false);
@@ -1586,25 +1805,45 @@ g70::KeyboardBackend *Bridge::probeAnyBackend() {
             const std::string kid = o.value(QStringLiteral("id")).toString().trimmed().toLower().toStdString();
             const std::string b = o.value(QStringLiteral("backend")).toString().trimmed().toLower().toStdString();
             if (!kid.empty() && !b.empty()) {
-                indexMap[kid] = {b, o.value(QStringLiteral("name")).toString(QString::fromStdString(kid))};
+                const QString relPath = o.value(QStringLiteral("path")).toString(QStringLiteral("keyboards/") + QString::fromStdString(kid)).trimmed();
+                indexMap[kid] = {
+                    b,
+                    o.value(QStringLiteral("name")).toString(QString::fromStdString(kid)),
+                    relPath,
+                    o.value(QStringLiteral("hasArtPack")).toBool(false)
+                };
             }
         }
     }
 
     const QStringList roots = presetsSearchRoots();
+    QVariantMap detectedPendingDriver;
     for (const std::string &id : pluggedIds) {
         std::string backend;
         QString boardName = QString::fromStdString(id);
         QString presetDir;
+        QString previewImageUrl;
 
         g70::BoardPreset preset;
         if (g70::PresetLoader::loadById(id, preset, customPresetsDir_)) {
             backend = preset.backend;
             if (!preset.name.empty()) boardName = QString::fromStdString(preset.name);
             presetDir = preset.presetDir;
-        } else if (auto it = indexMap.find(id); it != indexMap.end()) {
-            backend = it->second.backend;
-            boardName = it->second.name;
+            const QString localArt = presetDir + QStringLiteral("/art_base.png");
+            if (QFileInfo::exists(localArt)) {
+                previewImageUrl = QUrl::fromLocalFile(localArt).toString();
+            }
+        }
+        if (auto it = indexMap.find(id); it != indexMap.end()) {
+            if (backend.empty()) backend = it->second.backend;
+            if (boardName == QString::fromStdString(id)) boardName = it->second.name;
+            if (previewImageUrl.isEmpty() && it->second.hasArtPack && !presetsRepoUrl_.isEmpty()) {
+                QString base = presetsRepoUrl_;
+                if (!base.endsWith(QLatin1Char('/'))) base += QLatin1Char('/');
+                QString rel = it->second.relPath;
+                if (!rel.endsWith(QLatin1Char('/'))) rel += QLatin1Char('/');
+                previewImageUrl = base + rel + QStringLiteral("art_base.png");
+            }
         }
 
         if (backend.empty() || backend == "via") continue;
@@ -1614,68 +1853,93 @@ g70::KeyboardBackend *Bridge::probeAnyBackend() {
             auto &slot = processBackends_[backend];
             if (!slot) slot = std::make_unique<g70::ProcessBackend>(backend);
             slot->setPresetsContext(presetDir, roots);
-            if (slot->probe()) return slot.get();
+            if (slot->probe()) {
+                setPendingDriver({});
+                return slot.get();
+            }
             continue;
         }
 
-        // Otherwise, prompt the user once to download & verify the driver from linux-keyboard-presets
-        bool shouldPrompt = false;
-        {
-            std::lock_guard<std::mutex> lk(mu_);
-            if (!dismissedDrivers_.count(backend) && !promptedDrivers_.count(backend)) {
-                promptedDrivers_.insert(backend);
-                shouldPrompt = true;
-            }
-        }
-        if (shouldPrompt && !presetsRepoUrl_.isEmpty()) {
+        // Driver is not installed yet: fetch release metadata so empty state & prompt can offer it
+        if (!presetsRepoUrl_.isEmpty()) {
             const auto drvInfo = g70::DefinitionFetcher::fetchDriverInfo(
                 QString::fromStdString(backend), presetsRepoUrl_, false);
             if (drvInfo.valid()) {
+                const QString qBackend = QString::fromStdString(backend);
+                const QString qId = QString::fromStdString(id);
+                if (detectedPendingDriver.isEmpty()) {
+                    detectedPendingDriver[QStringLiteral("backend")] = qBackend;
+                    detectedPendingDriver[QStringLiteral("boardName")] = boardName;
+                    detectedPendingDriver[QStringLiteral("deviceId")] = qId;
+                    detectedPendingDriver[QStringLiteral("sha256")] = drvInfo.sha256;
+                    detectedPendingDriver[QStringLiteral("sizeBytes")] = drvInfo.size;
+                    detectedPendingDriver[QStringLiteral("previewImageUrl")] = previewImageUrl;
+                }
+
+                bool shouldPrompt = false;
                 {
                     std::lock_guard<std::mutex> lk(mu_);
                     pendingDrivers_[backend] = drvInfo;
+                    if (!dismissedDrivers_.count(backend) && !promptedDrivers_.count(backend)) {
+                        promptedDrivers_.insert(backend);
+                        shouldPrompt = true;
+                    }
                 }
-                const QString qBackend = QString::fromStdString(backend);
-                const QString qId = QString::fromStdString(id);
-                onMain(this, [this, qBackend, boardName, qId, drvInfo] {
-                    emit driverInstallPrompt(qBackend, boardName, qId, drvInfo.sha256, drvInfo.size);
-                });
+                if (shouldPrompt) {
+                    onMain(this, [this, qBackend, boardName, qId, drvInfo, previewImageUrl] {
+                        emit driverInstallPrompt(qBackend, boardName, qId, drvInfo.sha256, drvInfo.size, previewImageUrl);
+                    });
+                }
             }
         }
     }
 
-    if (via_->probe()) return via_.get();
+    if (via_->probe()) {
+        setPendingDriver({});
+        return via_.get();
+    }
+    setPendingDriver(detectedPendingDriver);
     return nullptr;
 }
 
 // --------------------------------------------------------------------------- commands
-void Bridge::refresh() {
-    submit(QStringLiteral("probe"), [this]() -> QString {
+void Bridge::applyProbeResult(g70::KeyboardBackend *found, const g70::DeviceInfo &inf) {
+    if (active_ != found || info_.id != inf.id || offlinePreview_) {
+        activateBackend(found, false);
+    } else {
+        info_ = inf;
+        emit deviceChanged();
+    }
+    emit transportChanged(QString::fromStdString(inf.transport), inf.battery);
+}
+
+void Bridge::handleNoDevice() {
+    if (!offlinePreview_) {
+        clearBackend();
+    } else {
+        info_.transport = "none";
+        emit deviceChanged();
+    }
+    emit transportChanged(QStringLiteral("none"), -1);
+}
+
+void Bridge::refresh(bool userInitiated) {
+    submit(QStringLiteral("probe"), [this, userInitiated]() -> QString {
+        setProgress(QStringLiteral("Scanning USB devices…"), -1.0);
+        if (userInitiated) {
+            std::lock_guard<std::mutex> lk(mu_);
+            dismissedDrivers_.clear();
+            promptedDrivers_.clear();
+        }
         g70::KeyboardBackend *chosen = probeAnyBackend();
 
         if (!chosen) {
-            onMain(this, [this] {
-                if (!offlinePreview_) {
-                    clearBackend();
-                } else {
-                    info_.transport = "none";
-                    emit deviceChanged();
-                }
-                emit transportChanged(QStringLiteral("none"), -1);
-            });
+            onMain(this, [this] { handleNoDevice(); });
             return QStringLiteral("No supported keyboard detected");
         }
 
         const g70::DeviceInfo inf = chosen->info();
-        onMain(this, [this, chosen, inf] {
-            if (active_ != chosen || info_.id != inf.id || offlinePreview_) {
-                activateBackend(chosen, false);
-            } else {
-                info_ = inf;
-                emit deviceChanged();
-            }
-            emit transportChanged(QString::fromStdString(inf.transport), inf.battery);
-        });
+        onMain(this, [this, chosen, inf] { applyProbeResult(chosen, inf); });
         if (inf.transport == "dongle") {
             return inf.battery >= 0
                 ? QStringLiteral("Connected over 2.4 GHz · Battery %1%").arg(inf.battery)
@@ -1772,12 +2036,7 @@ void Bridge::readKeymapLayer(int layer) {
     const bool off = offlinePreview_;
     submit(QStringLiteral("keymap"), [this, dev, off, layer]() -> QString {
         if (!dev || off) throw g70::DeviceError("Keyboard not connected");
-        const auto codes = dev->readKeymapLayer(layer);
-        QStringList labels;
-        labels.reserve(int(codes.size()));
-        for (uint16_t kc : codes) {
-            labels << QString::fromStdString(g70::ViaBackend::keycodeLabel(kc));
-        }
+        const auto labels = keycodeLabels(dev->readKeymapLayer(layer));
         onMain(this, [this, layer, labels] { emit keymapLayerLoaded(layer, labels); });
         return QStringLiteral("Loaded layer %1").arg(layer);
     });
@@ -1789,9 +2048,7 @@ void Bridge::setKeycode(int layer, int keyIndex, int keycode) {
     auto *dev = active_;
     submit(QStringLiteral("setkey"), [this, dev, layer, ks, keycode]() -> QString {
         dev->setKeycode(layer, ks.row, ks.col, uint16_t(keycode));
-        const auto codes = dev->readKeymapLayer(layer);
-        QStringList labels;
-        for (uint16_t kc : codes) labels << QString::fromStdString(g70::ViaBackend::keycodeLabel(kc));
+        const auto labels = keycodeLabels(dev->readKeymapLayer(layer));
         onMain(this, [this, layer, labels] { emit keymapLayerLoaded(layer, labels); });
         return QStringLiteral("Key updated");
     });
@@ -2292,9 +2549,15 @@ void Bridge::submit(const QString &op, std::function<QString()> fn) {
     };
     {
         std::lock_guard<std::mutex> lk(mu_);
-        const bool wasIdle = jobs_.empty();
+        const bool wasIdle = !workerBusy_;
+        workerBusy_ = true;
         jobs_.push_back(std::move(job));
-        if (wasIdle) onMain(this, [this] { emit busyChanged(true); });
+        if (wasIdle) {
+            onMain(this, [this] {
+                busy_ = true;
+                emit busyChanged(true);
+            });
+        }
     }
     cv_.notify_one();
 }
@@ -2310,11 +2573,24 @@ void Bridge::workerLoop() {
             if (woken && !jobs_.empty()) {
                 job = std::move(jobs_.front());
                 jobs_.pop_front();
-                if (jobs_.empty()) onMain(this, [this] { emit busyChanged(false); });
             }
         }
-        if (job) job();
-        else housekeeping();
+        if (job) {
+            job();
+            std::lock_guard<std::mutex> lk(mu_);
+            if (jobs_.empty()) {
+                workerBusy_ = false;
+                onMain(this, [this] {
+                    busy_ = false;
+                    busyMessage_.clear();
+                    busyProgress_ = -1.0;
+                    emit busyProgressChanged();
+                    emit busyChanged(false);
+                });
+            }
+        } else {
+            housekeeping();
+        }
     }
 }
 
@@ -2333,22 +2609,8 @@ void Bridge::housekeeping() {
         lastBattery_ = inf.battery;
         lastBatteryAt_ = steady_clock::now();
         onMain(this, [this, found, inf] {
-            if (found) {
-                if (active_ != found || info_.id != inf.id || offlinePreview_) {
-                    activateBackend(found, false);
-                } else {
-                    info_ = inf;
-                    emit deviceChanged();
-                }
-                emit transportChanged(QString::fromStdString(inf.transport), inf.battery);
-            } else {
-                if (!offlinePreview_) clearBackend();
-                else {
-                    info_.transport = "none";
-                    emit deviceChanged();
-                }
-                emit transportChanged(QStringLiteral("none"), -1);
-            }
+            if (found) applyProbeResult(found, inf);
+            else handleNoDevice();
         });
         return;
     }

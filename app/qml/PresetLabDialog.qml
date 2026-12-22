@@ -16,10 +16,13 @@ Dialog {
 
     // Theme colours passed from Main.qml
     property color colText: palette.windowText
-    property color colMuted: Qt.rgba(colText.r, colText.g, colText.b, 0.56)
+    property color colBase: palette.base
     property color colBorder: Qt.rgba(colText.r, colText.g, colText.b, 0.14)
+    property color colMuted: Qt.rgba(colText.r, colText.g, colText.b, 0.56)
     property color colBorderSoft: Qt.rgba(colText.r, colText.g, colText.b, 0.08)
     property color colAccent: palette.highlight
+    property int uiRadius: 8
+    readonly property color colSuccess: "#34c759"
 
     signal toastRequested(string message, bool isError)
     signal previewPresetRequested(string deviceId)
@@ -28,6 +31,7 @@ Dialog {
     property int stepIndex: 0
     property var hidDevices: []
     property var presetsList: []
+    property var driversList: []
 
     // Step 1: Identity & Specs
     property string kbName: ""
@@ -55,7 +59,6 @@ Dialog {
     property int nbCaseIndex: 0
     property string nbExtra: "none"
     property bool nbCustomLighting: false
-    property bool nbIncludeMask: false
 
     readonly property var nbLedOptions: [
         "south-facing (bottom edge of each key)",
@@ -79,6 +82,7 @@ Dialog {
         "opaque plastic",
         "frosted acrylic / translucent polycarbonate"
     ]
+    readonly property string ledOrientationKey: nbLedIndex === 0 ? "south" : nbLedIndex === 1 ? "north" : "center"
 
     // Step 3: Source layer paths (keys & mask removed from UI; glow & normal are optional)
     property string pathBase: ""
@@ -95,25 +99,41 @@ Dialog {
     property int previewBust: 0
     property bool exportIncludeSource: false
 
+    // Backend identifier <-> picker order (index 0 is the default for unknown values)
+    readonly property var backendKinds: ["via", "bytetech_he", "galaxy70"]
+    readonly property var backendLabels: [
+        "QMK / VIA (standard via.json)", "ByteTech / AULA Hall-Effect (bytetech_he)",
+        "Galaxy 70 (Sonix RGB)"
+    ]
+
+    function normaliseUsbIdPart(raw) {
+        let value = (raw || "").trim().toLowerCase();
+        if (value.indexOf("0x") === 0) value = value.slice(2);
+        if (!/^[0-9a-f]{1,4}$/.test(value)) return "";
+        while (value.length < 4) value = "0" + value;
+        return value;
+    }
     readonly property string computedId: {
-        function norm(s) {
-            var t = (s || "").trim().toLowerCase();
-            if (t.indexOf("0x") === 0) t = t.slice(2);
-            if (!/^[0-9a-f]{1,4}$/.test(t)) return "";
-            while (t.length < 4) t = "0" + t;
-            return t;
-        }
-        var v = norm(vendorId), p = norm(productId);
-        return (v && p) ? (v + "_" + p) : "";
+        const vendor = normaliseUsbIdPart(vendorId);
+        const product = normaliseUsbIdPart(productId);
+        return (vendor && product) ? (vendor + "_" + product) : "";
     }
 
     readonly property bool requiredLayersReady:
         pathBase.length > 0 && pathIdmap.length > 0
 
+    function refreshInstalledPresets() {
+        previewBust++;
+        presetsList = bridge.installedPresets();
+        driversList = bridge.installedDrivers();
+    }
+    function appendBuildLog(line) {
+        buildLog += (buildLog.length > 0 ? "\n" : "") + line;
+    }
     function openLab() {
         hidDevices = bridge.detectedHidDevices();
-        presetsList = bridge.installedPresets();
-        stepIndex = presetsList.length > 0 ? 0 : 1;
+        refreshInstalledPresets();
+        stepIndex = 0;
         open();
     }
 
@@ -142,23 +162,23 @@ Dialog {
         backendKind = preset.backend || "via";
         keyRows = preset.rows || 5;
         viaJsonPath = preset.viaJson || "";
-        var ori = (preset.ledOrientation || "south").toLowerCase();
-        nbLedIndex = (ori === "north") ? 1 : (ori === "center" ? 2 : 0);
+        const orientation = (preset.ledOrientation || "south").toLowerCase();
+        nbLedIndex = (orientation === "north") ? 1 : (orientation === "center" ? 2 : 0);
 
-        var sp = preset.specs || {};
-        specLayout = sp.layout || "";
-        specConnectivity = sp.connectivity || "";
-        specBattery = sp.battery || "";
-        specCase = sp.caseMaterial || "";
-        specMounting = sp.mounting || "";
-        specSwitches = sp.switches || "";
-        specPolling = sp.pollingRate || "";
+        const specs = preset.specs || {};
+        specLayout = specs.layout || "";
+        specConnectivity = specs.connectivity || "";
+        specBattery = specs.battery || "";
+        specCase = specs.caseMaterial || "";
+        specMounting = specs.mounting || "";
+        specSwitches = specs.switches || "";
+        specPolling = specs.pollingRate || "";
 
-        var src = preset.source || {};
-        pathBase = src.base || "";
-        pathIdmap = src.idmap || "";
-        pathGlow = src.glow || "";
-        pathNormal = src.normal || "";
+        const source = preset.source || {};
+        pathBase = source.base || "";
+        pathIdmap = source.idmap || "";
+        pathGlow = source.glow || "";
+        pathNormal = source.normal || "";
         nbCustomLighting = (pathGlow.length > 0 || pathNormal.length > 0);
 
         builtDeviceId = preset.id || "";
@@ -172,19 +192,20 @@ Dialog {
     function prefillFromActiveDevice() {
         if (!bridge.hasDevice) return;
         kbName = bridge.deviceName;
-        var parts = bridge.deviceId.split("_");
-        if (parts.length === 2) {
-            vendorId = "0x" + parts[0];
-            productId = "0x" + parts[1];
+        const idParts = bridge.deviceId.split("_");
+        if (idParts.length === 2) {
+            vendorId = "0x" + idParts[0];
+            productId = "0x" + idParts[1];
         }
         backendKind = bridge.backendKind || "via";
+        // Epomaker Galaxy 70 (05ac:024f) has 6 physical rows; other layouts default to 5.
         keyRows = (bridge.deviceId === "05ac_024f") ? 6 : 5;
         toastRequested("Filled from " + bridge.deviceName, false);
     }
 
     function applyViaJson(path) {
         viaJsonPath = path;
-        var info = bridge.parseViaJson(path);
+        const info = bridge.parseViaJson(path);
         if (!info || !info.valid) {
             toastRequested("Could not parse via.json", true);
             return;
@@ -202,20 +223,20 @@ Dialog {
     }
 
     function applyScannedFolder(folderUrl) {
-        var found = bridge.scanSourceFolder(folderUrl);
-        var count = 0;
+        const found = bridge.scanSourceFolder(folderUrl);
+        let count = 0;
         if (found.base) { pathBase = found.base; count++; }
         if (found.idmap) { pathIdmap = found.idmap; count++; }
         if (found.glow) { pathGlow = found.glow; count++; }
         if (found.normal) { pathNormal = found.normal; count++; }
         if (found.viaJson) { applyViaJson(found.viaJson); count++; }
         if (found.manifest) {
-            var m = found.manifest;
-            if (m.name && !kbName) kbName = m.name;
-            if (m.vendorId && !vendorId) vendorId = m.vendorId;
-            if (m.productId && !productId) productId = m.productId;
-            if (m.backend) backendKind = m.backend;
-            if (m.rows) keyRows = m.rows;
+            const manifest = found.manifest;
+            if (manifest.name && !kbName) kbName = manifest.name;
+            if (manifest.vendorId && !vendorId) vendorId = manifest.vendorId;
+            if (manifest.productId && !productId) productId = manifest.productId;
+            if (manifest.backend) backendKind = manifest.backend;
+            if (manifest.rows) keyRows = manifest.rows;
         }
         toastRequested(count > 0 ? ("Auto-filled " + count + " file(s) from folder") : "No matching PNG layers found in that folder", count === 0);
     }
@@ -231,16 +252,16 @@ Dialog {
     }
 
     function buildFullPrompt() {
-        var idx = 3;
-        var optionalLines = "";
+        let itemNumber = 3;
+        let optionalLines = "";
         if (nbCustomLighting) {
-            optionalLines += "\n" + idx + ". `glow.png` (Transparent PNG / RGBA): ONLY the pure white (#FFFFFF) RGB lighting pass with varying alpha, strictly following the KEYBOARD HARDWARE SPEC above. Imagine every key's LED is set to full-brightness white: bias each key's hotspot toward the specified LED orientation (bottom edge for south-facing, top edge for north-facing), show soft white light peeking out of switch gaps and reflecting off the plate/lower skirts/inner case walls, and match the specified keycap type (opaque tops stay fully transparent; shine-through lights only legends; pudding/clear lights skirts or bodies). Keep outer background and unlit hardware transparent; no colour tint, no keyboard texture, no dark shadows.";
-            idx++;
-            optionalLines += "\n" + idx + ". `normal.png` (Opaque PNG): Clean OpenGL tangent-space normal map (+X right in Red, +Y up in Green, +Z toward camera in Blue). Flat case surfaces, gaps, and flat keycap tops must be neutral flat blue (128, 128, 255); all four sloped keycap bevels, concave dishes, and recessed inner case walls must encode smooth outward-tilting normals. No diffuse colour, lighting, shadows, grain, or legends.";
+            optionalLines += "\n" + itemNumber + ". `glow.png` (Transparent PNG / RGBA): ONLY the pure white (#FFFFFF) RGB lighting pass with varying alpha, strictly following the KEYBOARD HARDWARE SPEC above. Imagine every key's LED is set to full-brightness white: bias each key's hotspot toward the specified LED orientation (bottom edge for south-facing, top edge for north-facing), show soft white light peeking out of switch gaps and reflecting off the plate/lower skirts/inner case walls, and match the specified keycap type (opaque tops stay fully transparent; shine-through lights only legends; pudding/clear lights skirts or bodies). Keep outer background and unlit hardware transparent; no colour tint, no keyboard texture, no dark shadows.";
+            itemNumber++;
+            optionalLines += "\n" + itemNumber + ". `normal.png` (Opaque PNG): Clean OpenGL tangent-space normal map (+X right in Red, +Y up in Green, +Z toward camera in Blue). Flat case surfaces, gaps, and flat keycap tops must be neutral flat blue (128, 128, 255); all four sloped keycap bevels, concave dishes, and recessed inner case walls must encode smooth outward-tilting normals. No diffuse colour, lighting, shadows, grain, or legends.";
         }
-        var total = 2 + (nbCustomLighting ? 2 : 0);
+        const outputCount = 2 + (nbCustomLighting ? 2 : 0);
         return buildSpecBlock() + "\n\n"
-             + "From the attached top-down keyboard product photo, generate " + total + " separate, pixel-for-pixel aligned PNG images at the exact same resolution, framing, and keycap positions (do not crop, resize, rotate, or shift any key between outputs):\n\n"
+             + "From the attached top-down keyboard product photo, generate " + outputCount + " separate, pixel-for-pixel aligned PNG images at the exact same resolution, framing, and keycap positions (do not crop, resize, rotate, or shift any key between outputs):\n\n"
              + "1. `base.png` (Transparent PNG / RGBA): Clean cutout of the unlit keyboard chassis, keycaps, and knobs/badges on true transparency. Remove all desk background, drop shadows, and outer glow. Do not alter any keycap, legend, or colour.\n"
              + "2. `idmap.png` (Flat PNG): Unshaded per-key ID map. Make the background, case, knobs/badges, and all gaps pure white (#FFFFFF) or transparent. Fill each keycap's full silhouette with one solid, flat, saturated colour using a distinct hue from all adjacent keys (no gradients, shading, outlines, halos, or legends)."
              + optionalLines;
@@ -257,7 +278,7 @@ Dialog {
             backend: backendKind,
             rows: keyRows,
             width: targetWidth,
-            ledOrientation: (nbLedIndex === 0 ? "south" : nbLedIndex === 1 ? "north" : "center"),
+            ledOrientation: lab.ledOrientationKey,
             viaJson: viaJsonPath,
             base: pathBase,
             idmap: pathIdmap,
@@ -276,13 +297,13 @@ Dialog {
     }
 
     function copyPrTemplate() {
-        var id = builtDeviceId || computedId || "<vid>_<pid>";
-        var name = kbName.trim() || id;
-        var hasArt = (pathBase.length > 0 && pathIdmap.length > 0) || buildOk;
-        var hasLayout = viaJsonPath.length > 0 || backendKind === "bytetech_he";
-        var text = "## Keyboard Preset Submission\n\n"
-                 + "- Keyboard name: " + name + "\n"
-                 + "- USB VID:PID (`<vid>_<pid>`): `" + id + "`\n"
+        const deviceId = builtDeviceId || computedId || "<vid>_<pid>";
+        const keyboardName = kbName.trim() || deviceId;
+        const hasArt = (pathBase.length > 0 && pathIdmap.length > 0) || buildOk;
+        const hasLayout = viaJsonPath.length > 0 || backendKind === "bytetech_he";
+        const prText = "## Keyboard Preset Submission\n\n"
+                 + "- Keyboard name: " + keyboardName + "\n"
+                 + "- USB VID:PID (`<vid>_<pid>`): `" + deviceId + "`\n"
                  + "- Backend (`via` | `bytetech_he` | `galaxy70`): `" + backendKind + "`\n"
                  + "- Art pack (`art_*.png` + `keyrects.json`): " + (hasArt ? "Yes" : "No") + "\n"
                  + "- Layout (`layout.json` or `via.json`): " + (hasLayout ? "Yes" : "No") + "\n\n"
@@ -290,34 +311,35 @@ Dialog {
                  + "- [x] Folder is lowercase `<vid>_<pid>` under `keyboards/`\n"
                  + "- [x] Entry added to `index.json`\n"
                  + "- [x] `manifest.json` includes `id`, `name`, `vendorId`, `productId`, `backend`\n"
-                 + "- [x] Tested locally with `./install.sh " + id + "` or Preset Lab preview\n"
+                 + "- [x] Tested locally with `./install.sh " + deviceId + "` or Preset Lab preview\n"
                  + "- [ ] `python3 tools/validate_presets.py` passes\n\n"
                  + "## Screenshot\n"
                  + "<!-- Optional: screenshot of the keyboard rendered in Linux Keyboards. -->\n";
-        bridge.copyToClipboard(text);
+        bridge.copyToClipboard(prText);
         toastRequested("PR description copied to clipboard", false);
     }
 
     Connections {
         target: bridge
         function onPresetBuildLog(line) {
-            lab.buildLog += (lab.buildLog.length > 0 ? "\n" : "") + line;
+            lab.appendBuildLog(line);
         }
         function onPresetBuildFinished(ok, devId, dir, msg) {
             lab.building = false;
             lab.buildOk = ok;
             lab.builtDeviceId = devId;
             lab.builtPresetDir = dir;
-            if (ok) {
-                lab.previewBust++;
-                lab.presetsList = bridge.installedPresets();
-            }
-            lab.buildLog += (lab.buildLog.length > 0 ? "\n" : "") + (ok ? "✓ " : "✗ ") + msg;
+            if (ok) lab.refreshInstalledPresets();
+            lab.appendBuildLog((ok ? "✓ " : "✗ ") + msg);
             lab.toastRequested(msg, !ok);
         }
         function onPresetsFolderChanged() {
-            lab.previewBust++;
-            lab.presetsList = bridge.installedPresets();
+            lab.refreshInstalledPresets();
+        }
+        function onJobDone(operation, succeeded, message) {
+            if (operation === "fetch_online" || operation === "install_driver") {
+                lab.refreshInstalledPresets();
+            }
         }
     }
 
@@ -328,11 +350,11 @@ Dialog {
         title: "Select image layer"
         nameFilters: ["Images (*.png *.jpg *.jpeg)", "All files (*)"]
         onAccepted: {
-            var p = bridge.urlToLocalPath(selectedFile.toString());
-            if (lab.activeLayerTarget === "base") lab.pathBase = p;
-            else if (lab.activeLayerTarget === "idmap") lab.pathIdmap = p;
-            else if (lab.activeLayerTarget === "glow") lab.pathGlow = p;
-            else if (lab.activeLayerTarget === "normal") lab.pathNormal = p;
+            const localPath = bridge.urlToLocalPath(selectedFile.toString());
+            if (lab.activeLayerTarget === "base") lab.pathBase = localPath;
+            else if (lab.activeLayerTarget === "idmap") lab.pathIdmap = localPath;
+            else if (lab.activeLayerTarget === "glow") lab.pathGlow = localPath;
+            else if (lab.activeLayerTarget === "normal") lab.pathNormal = localPath;
         }
     }
     FileDialog {
@@ -350,10 +372,10 @@ Dialog {
         id: exportPrDialog
         title: "Choose destination folder (or your linux-keyboard-presets clone)"
         onAccepted: {
-            var out = bridge.exportPresetForPr(lab.builtDeviceId || lab.computedId, selectedFolder.toString(), lab.exportIncludeSource);
-            if (out.length > 0) {
-                lab.toastRequested("Exported PR bundle to " + out, false);
-                bridge.openPath(out);
+            const outputDir = bridge.exportPresetForPr(lab.builtDeviceId || lab.computedId, selectedFolder.toString(), lab.exportIncludeSource);
+            if (outputDir.length > 0) {
+                lab.toastRequested("Exported PR bundle to " + outputDir, false);
+                bridge.openPath(outputDir);
             } else {
                 lab.toastRequested("Export failed — compile the preset first", true);
             }
@@ -391,7 +413,7 @@ Dialog {
                     highlighted: lab.stepIndex === index
                     Accessible.name: modelData.title
                     onClicked: {
-                        if (index === 0) lab.presetsList = bridge.installedPresets();
+                        if (index === 0) lab.refreshInstalledPresets();
                         lab.stepIndex = index;
                     }
                 }
@@ -415,7 +437,7 @@ Dialog {
                     readonly property int count: (lab.pathBase ? 1 : 0) + (lab.pathIdmap ? 1 : 0)
                     text: "Layers: " + count + "/2 required"
                     font.pixelSize: 11
-                    color: count === 2 ? "#34c759" : lab.colMuted
+                    color: count === 2 ? lab.colSuccess : lab.colMuted
                 }
             }
         }
@@ -447,38 +469,46 @@ Dialog {
 
                         RowLayout {
                             Layout.fillWidth: true
+                            spacing: 6
+
                             Label {
                                 text: "Installed Presets"
                                 font.pixelSize: 15; font.bold: true
                                 Layout.fillWidth: true
+                                elide: Text.ElideRight
                             }
-                            Button {
-                                icon.name: "download"
-                                text: "Fetch online"
-                                ToolTip.visible: hovered
-                                ToolTip.text: "Download VIA definitions & presets from linux-keyboard-presets for plugged-in keyboards"
-                                onClicked: {
-                                    bridge.fetchOnlineDefinitions(true);
-                                    lab.toastRequested("Checking online presets for plugged-in keyboards…", false);
-                                }
-                            }
-                            Button {
+
+                            LabIconButton {
                                 icon.name: "view-refresh"
-                                text: "Refresh"
+                                enabled: !bridge.busy
+                                ToolTip.visible: hovered
+                                ToolTip.text: "Refresh installed presets"
                                 Accessible.name: "Refresh installed presets"
                                 onClicked: {
-                                    lab.previewBust++;
-                                    lab.presetsList = bridge.installedPresets();
+                                    lab.refreshInstalledPresets();
                                     bridge.reloadPresets();
                                     lab.toastRequested("Presets refreshed", false);
                                 }
                             }
-                            Button {
+
+                            LabIconButton {
                                 icon.name: "folder-open"
                                 icon.color: "transparent"
-                                text: "Open folder"
+                                ToolTip.visible: hovered
+                                ToolTip.text: "Open presets folder"
+                                Accessible.name: "Open presets folder"
                                 onClicked: bridge.openPresetsFolder()
                             }
+
+                            Button {
+                                icon.name: "download"
+                                enabled: !bridge.busy
+                                text: "Fetch online"
+                                ToolTip.visible: hovered
+                                ToolTip.text: "Download presets, VIA definitions, and driver metadata for plugged-in keyboards"
+                                onClicked: bridge.fetchOnlineDefinitions(true)
+                            }
+
                             Button {
                                 highlighted: true
                                 icon.name: "list-add"
@@ -487,112 +517,294 @@ Dialog {
                             }
                         }
 
-                        Label {
-                            visible: lab.presetsList.length === 0
-                            Layout.fillWidth: true
-                            Layout.topMargin: 24
-                            horizontalAlignment: Text.AlignHCenter
-                            color: lab.colMuted
-                            text: "No presets installed yet. Click \"New preset\" to create one."
-                        }
-
+                        // Standard progress feedback while fetching online definitions
                         ColumnLayout {
                             Layout.fillWidth: true
-                            spacing: 0
+                            visible: bridge.busy && !bridge.driverInstalling
+                            spacing: 4
 
-                            Repeater {
-                                model: lab.presetsList
-                                delegate: ColumnLayout {
+                            ProgressBar {
+                                Layout.fillWidth: true
+                                indeterminate: bridge.busyProgress < 0
+                                from: 0
+                                to: 1
+                                value: bridge.busyProgress >= 0 ? bridge.busyProgress : 0
+                            }
+
+                            Label {
+                                Layout.fillWidth: true
+                                font.pixelSize: 12
+                                color: lab.colMuted
+                                elide: Text.ElideRight
+                                text: bridge.busyMessage.length > 0 ? bridge.busyMessage : "Working…"
+                            }
+                        }
+
+                        // Empty state when no presets installed yet
+                        Rectangle {
+                            visible: lab.presetsList.length === 0
+                            Layout.fillWidth: true
+                            implicitHeight: emptyPresetsCol.implicitHeight + 40
+                            radius: Math.min(8, lab.uiRadius)
+                            color: lab.colBase
+                            border.color: lab.colBorder
+                            border.width: 1
+
+                            ColumnLayout {
+                                id: emptyPresetsCol
+                                anchors.centerIn: parent
+                                width: Math.min(parent.width - 40, 380)
+                                spacing: 8
+
+                                Label {
+                                    Layout.alignment: Qt.AlignHCenter
+                                    text: "No presets installed yet"
+                                    font.bold: true
+                                    font.pixelSize: 14
+                                }
+                                Label {
                                     Layout.fillWidth: true
-                                    spacing: 0
+                                    horizontalAlignment: Text.AlignHCenter
+                                    wrapMode: Text.WordWrap
+                                    font.pixelSize: 12
+                                    color: lab.colMuted
+                                    text: "Download presets for plugged-in keyboards from linux-keyboard-presets, or create a custom art pack."
+                                }
+                                Row {
+                                    Layout.alignment: Qt.AlignHCenter
+                                    Layout.topMargin: 6
+                                    spacing: 8
+                                    Button {
+                                        highlighted: true
+                                        icon.name: "list-add"
+                                        text: "New preset"
+                                        onClicked: lab.resetForNewPreset()
+                                    }
+                                    Button {
+                                        icon.name: "download"
+                                        enabled: !bridge.busy
+                                        text: "Fetch online"
+                                        onClicked: bridge.fetchOnlineDefinitions(true)
+                                    }
+                                }
+                            }
+                        }
 
-                                    RowLayout {
+                        // Installed presets list container
+                        Rectangle {
+                            visible: lab.presetsList.length > 0
+                            Layout.fillWidth: true
+                            implicitHeight: presetsListCol.implicitHeight
+                            radius: Math.min(8, lab.uiRadius)
+                            color: lab.colBase
+                            border.color: lab.colBorder
+                            border.width: 1
+                            clip: true
+
+                            ColumnLayout {
+                                id: presetsListCol
+                                anchors.left: parent.left
+                                anchors.right: parent.right
+                                spacing: 0
+
+                                Repeater {
+                                    model: lab.presetsList
+                                    delegate: ColumnLayout {
+                                        id: presetRow
+                                        readonly property bool isDeletable: !!modelData.isLocalOverride || !!modelData.isCachedOnline
+                                        readonly property string sourceLabel: modelData.isCachedOnline ? "downloaded" : "local"
                                         Layout.fillWidth: true
-                                        Layout.topMargin: 10
-                                        Layout.bottomMargin: 10
-                                        spacing: 14
+                                        spacing: 0
 
-                                        Rectangle {
-                                            width: 120; height: 52; radius: 6
-                                            color: Qt.rgba(0, 0, 0, 0.25)
-                                            clip: true
-                                            Image {
-                                                anchors.fill: parent
-                                                anchors.margins: 4
-                                                fillMode: Image.PreserveAspectFit
-                                                cache: false
-                                                asynchronous: true
-                                                source: modelData.baseImage
-                                                    ? ("file://" + modelData.baseImage + "?v=" + lab.previewBust)
-                                                    : ""
-                                            }
-                                        }
-
-                                        ColumnLayout {
+                                        RowLayout {
                                             Layout.fillWidth: true
-                                            spacing: 3
-                                            Label {
-                                                text: modelData.name
-                                                font.bold: true
-                                                font.pixelSize: 13
-                                                Layout.fillWidth: true
-                                                elide: Text.ElideRight
-                                            }
-                                            Label {
-                                                text: modelData.id + "  ·  " + modelData.backend
-                                                    + (modelData.keys > 0 ? ("  ·  " + modelData.keys + " keys") : "")
-                                                    + (modelData.overridesRepo ? "  ·  local override"
-                                                       : (modelData.isLocalOverride ? "  ·  local" : "  ·  presets repo"))
-                                                font.family: "monospace"
-                                                font.pixelSize: 11
-                                                color: modelData.isLocalOverride ? lab.colAccent : lab.colMuted
-                                                Layout.fillWidth: true
-                                                elide: Text.ElideRight
-                                            }
-                                        }
+                                            Layout.leftMargin: 12
+                                            Layout.rightMargin: 10
+                                            Layout.topMargin: 10
+                                            Layout.bottomMargin: 10
+                                            spacing: 12
 
-                                        ToolButton {
-                                            visible: !!modelData.isLocalOverride
-                                            icon.name: modelData.overridesRepo ? "edit-undo" : "edit-delete"
-                                            ToolTip.visible: hovered
-                                            ToolTip.text: modelData.overridesRepo
-                                                ? "Remove local override (revert to presets repo)"
-                                                : "Delete local preset"
-                                            onClicked: {
-                                                if (bridge.removeLocalPresetOverride(modelData.id)) {
-                                                    lab.presetsList = bridge.installedPresets();
-                                                    lab.toastRequested(modelData.overridesRepo
-                                                        ? ("Reverted " + modelData.name + " to presets repo")
-                                                        : ("Removed local preset " + modelData.name), false);
+                                            Rectangle {
+                                                width: 108; height: 46; radius: 5
+                                                color: Qt.rgba(0, 0, 0, 0.28)
+                                                border.color: lab.colBorderSoft
+                                                clip: true
+                                                Image {
+                                                    anchors.fill: parent
+                                                    anchors.margins: 3
+                                                    fillMode: Image.PreserveAspectFit
+                                                    cache: false
+                                                    asynchronous: true
+                                                    source: modelData.baseImage
+                                                        ? ("file://" + modelData.baseImage + "?v=" + lab.previewBust)
+                                                        : ""
+                                                }
+                                            }
+
+                                            ColumnLayout {
+                                                Layout.fillWidth: true
+                                                spacing: 3
+                                                Label {
+                                                    text: modelData.name
+                                                    font.bold: true
+                                                    font.pixelSize: 13
+                                                    Layout.fillWidth: true
+                                                    elide: Text.ElideRight
+                                                }
+                                                Label {
+                                                    text: modelData.id + "  ·  " + modelData.backend
+                                                        + (modelData.keys > 0 ? ("  ·  " + modelData.keys + " keys") : "")
+                                                        + "  ·  " + presetRow.sourceLabel
+                                                    font.family: "monospace"
+                                                    font.pixelSize: 11
+                                                    color: lab.colMuted
+                                                    Layout.fillWidth: true
+                                                    elide: Text.ElideRight
+                                                }
+                                            }
+
+                                            Button {
+                                                text: "Preview"
+                                                Accessible.name: "Preview " + modelData.name
+                                                onClicked: {
+                                                    lab.previewPresetRequested(modelData.id);
+                                                    lab.close();
+                                                }
+                                            }
+
+                                            Button {
+                                                text: "Edit"
+                                                Accessible.name: "Edit " + modelData.name
+                                                onClicked: lab.loadPresetForEditing(modelData)
+                                            }
+
+                                            LabIconButton {
+                                                icon.name: "folder-open"
+                                                icon.color: "transparent"
+                                                ToolTip.visible: hovered
+                                                ToolTip.text: "Open this preset's folder"
+                                                onClicked: bridge.openPath(modelData.dir)
+                                            }
+
+                                            LabIconButton {
+                                                visible: presetRow.isDeletable
+                                                icon.name: "edit-delete"
+                                                ToolTip.visible: hovered
+                                                ToolTip.text: "Delete preset"
+                                                onClicked: {
+                                                    const presetId = modelData.id;
+                                                    const presetName = modelData.name;
+                                                    Qt.callLater(function() {
+                                                        if (bridge.removeLocalPresetOverride(presetId)) {
+                                                            lab.toastRequested("Removed preset " + presetName, false);
+                                                        }
+                                                    });
                                                 }
                                             }
                                         }
 
-                                        Button {
-                                            icon.name: "view-preview"
-                                            icon.color: "transparent"
-                                            text: "Preview"
-                                            Accessible.name: "Preview " + modelData.name
-                                            onClicked: {
-                                                lab.previewPresetRequested(modelData.id);
-                                                lab.close();
+                                        Rectangle {
+                                            Layout.fillWidth: true
+                                            height: 1
+                                            color: lab.colBorderSoft
+                                            visible: index < lab.presetsList.length - 1
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Installed external drivers
+                        RowLayout {
+                            visible: lab.driversList.length > 0
+                            Layout.fillWidth: true
+                            Layout.topMargin: 6
+                            spacing: 6
+
+                            Label {
+                                text: "Installed Drivers"
+                                font.pixelSize: 14; font.bold: true
+                                Layout.fillWidth: true
+                            }
+                            LabIconButton {
+                                icon.name: "folder-open"
+                                icon.color: "transparent"
+                                ToolTip.visible: hovered
+                                ToolTip.text: "Open drivers folder"
+                                Accessible.name: "Open drivers folder"
+                                onClicked: bridge.openDriversFolder()
+                            }
+                        }
+
+                        Rectangle {
+                            visible: lab.driversList.length > 0
+                            Layout.fillWidth: true
+                            implicitHeight: driversListCol.implicitHeight
+                            radius: Math.min(8, lab.uiRadius)
+                            color: lab.colBase
+                            border.color: lab.colBorder
+                            border.width: 1
+                            clip: true
+
+                            ColumnLayout {
+                                id: driversListCol
+                                anchors.left: parent.left
+                                anchors.right: parent.right
+                                spacing: 0
+
+                                Repeater {
+                                    model: lab.driversList
+                                    delegate: ColumnLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 0
+
+                                        RowLayout {
+                                            Layout.fillWidth: true
+                                            Layout.leftMargin: 12
+                                            Layout.rightMargin: 10
+                                            Layout.topMargin: 8
+                                            Layout.bottomMargin: 8
+                                            spacing: 10
+
+                                            ColumnLayout {
+                                                Layout.fillWidth: true
+                                                spacing: 2
+                                                Label {
+                                                    text: "lk-driver-" + modelData.backend + "  (" + Math.max(1, Math.round(modelData.sizeBytes / 1024)) + " KB)"
+                                                    font.bold: true
+                                                    font.pixelSize: 13
+                                                }
+                                                Label {
+                                                    text: modelData.sha256 ? ("SHA-256: " + modelData.sha256.slice(0, 16) + "…") : modelData.path
+                                                    font.family: "monospace"
+                                                    font.pixelSize: 11
+                                                    color: lab.colMuted
+                                                    elide: Text.ElideMiddle
+                                                    Layout.fillWidth: true
+                                                }
+                                            }
+
+                                            LabIconButton {
+                                                icon.name: "edit-delete"
+                                                ToolTip.visible: hovered
+                                                ToolTip.text: "Delete driver binary and clear approval"
+                                                onClicked: {
+                                                    const drvBackend = modelData.backend;
+                                                    Qt.callLater(function() {
+                                                        if (bridge.removeDriver(drvBackend)) {
+                                                            lab.toastRequested("Removed driver " + drvBackend, false);
+                                                        }
+                                                    });
+                                                }
                                             }
                                         }
 
-                                        Button {
-                                            icon.name: "document-edit"
-                                            icon.color: "transparent"
-                                            text: "Edit"
-                                            Accessible.name: "Edit " + modelData.name
-                                            onClicked: lab.loadPresetForEditing(modelData)
+                                        Rectangle {
+                                            Layout.fillWidth: true
+                                            height: 1
+                                            color: lab.colBorderSoft
+                                            visible: index < lab.driversList.length - 1
                                         }
-                                    }
-
-                                    Rectangle {
-                                        Layout.fillWidth: true
-                                        height: 1
-                                        color: lab.colBorderSoft
-                                        visible: index < lab.presetsList.length - 1
                                     }
                                 }
                             }
@@ -633,16 +845,10 @@ Dialog {
                             Label { text: "Backend"; color: lab.colMuted; Layout.preferredWidth: 100 }
                             ComboBox {
                                 Layout.fillWidth: true
-                                model: [
-                                    "QMK / VIA (standard via.json)",
-                                    "ByteTech / AULA Hall-Effect (bytetech_he)",
-                                    "Galaxy 70 (Sonix RGB)"
-                                ]
-                                currentIndex: lab.backendKind === "bytetech_he" ? 1
-                                            : (lab.backendKind === "galaxy70" ? 2 : 0)
-                                onActivated: (idx) => {
-                                    lab.backendKind = (idx === 1 ? "bytetech_he"
-                                                     : (idx === 2 ? "galaxy70" : "via"));
+                                model: lab.backendLabels
+                                currentIndex: Math.max(0, lab.backendKinds.indexOf(lab.backendKind))
+                                onActivated: (backendIndex) => {
+                                    lab.backendKind = lab.backendKinds[backendIndex];
                                 }
                             }
                         }
@@ -677,24 +883,25 @@ Dialog {
                             ComboBox {
                                 Layout.fillWidth: true
                                 model: {
-                                    var out = ["Pick a plugged-in USB keyboard…"];
-                                    for (var i = 0; i < lab.hidDevices.length; i++) {
-                                        var d = lab.hidDevices[i];
-                                        out.push(d.name + " (" + d.vidPid + ")");
+                                    const labels = ["Pick a plugged-in USB keyboard…"];
+                                    for (let deviceIndex = 0; deviceIndex < lab.hidDevices.length; deviceIndex++) {
+                                        const device = lab.hidDevices[deviceIndex];
+                                        labels.push(device.name + " (" + device.vidPid + ")");
                                     }
-                                    return out;
+                                    return labels;
                                 }
-                                onActivated: (idx) => {
-                                    if (idx <= 0) return;
-                                    var d = lab.hidDevices[idx - 1];
-                                    lab.kbName = d.name;
-                                    var vp = d.vidPid.split(":");
-                                    if (vp.length === 2) {
-                                        lab.vendorId = "0x" + vp[0];
-                                        lab.productId = "0x" + vp[1];
+                                onActivated: (deviceIndex) => {
+                                    if (deviceIndex <= 0) return;
+                                    const device = lab.hidDevices[deviceIndex - 1];
+                                    lab.kbName = device.name;
+                                    const vidPidParts = device.vidPid.split(":");
+                                    if (vidPidParts.length === 2) {
+                                        lab.vendorId = "0x" + vidPidParts[0];
+                                        lab.productId = "0x" + vidPidParts[1];
                                     }
-                                    lab.backendKind = (vp.length === 2 && vp[0].toLowerCase() === "372e") ? "bytetech_he"
-                                                    : (d.usage.indexOf("0xFF60") >= 0) ? "via" : "galaxy70";
+                                    lab.backendKind = (vidPidParts.length === 2 && vidPidParts[0].toLowerCase() === "372e")
+                                        ? "bytetech_he"
+                                        : (device.usage.indexOf("0xFF60") >= 0 ? "via" : "galaxy70");
                                 }
                             }
                         }
@@ -747,11 +954,15 @@ Dialog {
                         Rectangle { Layout.fillWidth: true; height: 1; color: lab.colBorderSoft }
 
                         // 4. Collapsible Optional Technical Specs
-                        ToolButton {
+                        RowLayout {
                             Layout.fillWidth: true
-                            icon.name: lab.specsExpanded ? "arrow-down" : "arrow-right"
-                            text: "Technical Specs (optional)"
-                            onClicked: lab.specsExpanded = !lab.specsExpanded
+                            ToolButton {
+                                icon.name: lab.specsExpanded ? "arrow-down" : "arrow-right"
+                                text: "Technical Specs (optional)"
+                                display: AbstractButton.TextBesideIcon
+                                onClicked: lab.specsExpanded = !lab.specsExpanded
+                            }
+                            Item { Layout.fillWidth: true }
                         }
 
                         GridLayout {
@@ -869,50 +1080,16 @@ Dialog {
                             }
                             Button {
                                 icon.name: "edit-copy"
-                                text: "Copy"
+                                text: "Copy prompt"
                                 onClicked: {
                                     bridge.copyToClipboard(lab.buildFullPrompt());
-                                    lab.toastRequested("All-in-one Nano Banana prompt copied", false);
-                                }
-                            }
-                            Button {
-                                highlighted: true
-                                icon.name: "edit-copy"
-                                text: "Copy & Continue"
-                                onClicked: {
-                                    bridge.copyToClipboard(lab.buildFullPrompt());
-                                    lab.toastRequested("Prompt copied — drop your generated PNGs here", false);
-                                    lab.stepIndex = 3;
+                                    lab.toastRequested("Prompt copied to clipboard", false);
                                 }
                             }
                         }
 
-                        Rectangle {
-                            Layout.fillWidth: true
-                            implicitHeight: 150
-                            radius: 8
-                            color: Qt.rgba(0, 0, 0, 0.22)
-                            border.color: lab.colBorderSoft
-                            clip: true
-
-                            ScrollView {
-                                id: promptPreviewScroll
-                                anchors.fill: parent
-                                anchors.margins: 8
-                                clip: true
-                                ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
-
-                                TextEdit {
-                                    width: promptPreviewScroll.availableWidth
-                                    readOnly: true
-                                    selectByMouse: true
-                                    wrapMode: TextEdit.Wrap
-                                    color: lab.colText
-                                    font.family: "monospace"
-                                    font.pixelSize: 11
-                                    text: lab.buildFullPrompt()
-                                }
-                            }
+                        TextPanel {
+                            text: lab.buildFullPrompt()
                         }
                     }
                 }
@@ -929,112 +1106,133 @@ Dialog {
 
                         RowLayout {
                             Layout.fillWidth: true
-                            Label {
-                                text: "Source Layers"
-                                font.pixelSize: 15; font.bold: true
+                            ColumnLayout {
                                 Layout.fillWidth: true
+                                spacing: 2
+                                Label {
+                                    text: "Source Layers"
+                                    font.pixelSize: 15; font.bold: true
+                                }
+                                Label {
+                                    text: "Only base.png and idmap.png are required — glow and normal maps are auto-generated."
+                                    font.pixelSize: 12
+                                    color: lab.colMuted
+                                    wrapMode: Text.WordWrap
+                                    Layout.fillWidth: true
+                                }
                             }
                             Button {
-                                highlighted: true
                                 icon.name: "folder-open"
                                 icon.color: "transparent"
-                                text: "Auto-fill from folder…"
+                                text: "Auto-fill folder…"
                                 onClicked: sourceFolderDialog.open()
                             }
                         }
 
-                        ColumnLayout {
+                        Rectangle {
                             Layout.fillWidth: true
-                            spacing: 0
+                            implicitHeight: layersListCol.implicitHeight
+                            radius: Math.min(8, lab.uiRadius)
+                            color: lab.colBase
+                            border.color: lab.colBorder
+                            border.width: 1
+                            clip: true
 
-                            Repeater {
-                                model: [
-                                    { key: "base",   label: "base.png",   desc: "Unlit cutout (RGBA)",        req: true,  path: lab.pathBase },
-                                    { key: "idmap",  label: "idmap.png",  desc: "Flat colour per key",        req: true,  path: lab.pathIdmap },
-                                    { key: "glow",   label: "glow.png",   desc: "White emissive light pass",  req: false, path: lab.pathGlow },
-                                    { key: "normal", label: "normal.png", desc: "Tangent-space normals",      req: false, path: lab.pathNormal }
-                                ]
-                                delegate: ColumnLayout {
-                                    Layout.fillWidth: true
-                                    spacing: 0
+                            ColumnLayout {
+                                id: layersListCol
+                                anchors.left: parent.left
+                                anchors.right: parent.right
+                                spacing: 0
 
-                                    RowLayout {
+                                Repeater {
+                                    model: [
+                                        { key: "base",   label: "base.png",   desc: "Unlit cutout (RGBA)",        req: true,  path: lab.pathBase },
+                                        { key: "idmap",  label: "idmap.png",  desc: "Flat colour per key",        req: true,  path: lab.pathIdmap },
+                                        { key: "glow",   label: "glow.png",   desc: "White emissive light pass",  req: false, path: lab.pathGlow },
+                                        { key: "normal", label: "normal.png", desc: "Tangent-space normals",      req: false, path: lab.pathNormal }
+                                    ]
+                                    delegate: ColumnLayout {
                                         Layout.fillWidth: true
-                                        Layout.topMargin: 6
-                                        Layout.bottomMargin: 6
-                                        spacing: 10
+                                        spacing: 0
 
-                                        // Thumbnail preview
-                                        Rectangle {
-                                            width: 56; height: 36; radius: 5
-                                            color: Qt.rgba(0, 0, 0, 0.28)
-                                            border.color: lab.colBorderSoft
-                                            clip: true
-                                            Image {
-                                                anchors.fill: parent
-                                                anchors.margins: 2
-                                                fillMode: Image.PreserveAspectFit
-                                                source: modelData.path ? ("file://" + modelData.path) : ""
-                                                asynchronous: true
-                                            }
-                                        }
-
-                                        ColumnLayout {
+                                        RowLayout {
                                             Layout.fillWidth: true
-                                            spacing: 2
-                                            RowLayout {
-                                                spacing: 6
-                                                Label {
-                                                    text: modelData.label
-                                                    font.bold: true
-                                                    font.family: "monospace"
-                                                    font.pixelSize: 12
-                                                }
-                                                Label {
-                                                    text: modelData.req ? "required" : "optional (auto-generated)"
-                                                    font.pixelSize: 11
-                                                    color: modelData.path ? "#34c759" : lab.colMuted
+                                            Layout.leftMargin: 12
+                                            Layout.rightMargin: 10
+                                            Layout.topMargin: 8
+                                            Layout.bottomMargin: 8
+                                            spacing: 10
+
+                                            // Thumbnail preview
+                                            Rectangle {
+                                                width: 56; height: 36; radius: 5
+                                                color: Qt.rgba(0, 0, 0, 0.28)
+                                                border.color: lab.colBorderSoft
+                                                clip: true
+                                                Image {
+                                                    anchors.fill: parent
+                                                    anchors.margins: 2
+                                                    fillMode: Image.PreserveAspectFit
+                                                    source: modelData.path ? ("file://" + modelData.path) : ""
+                                                    asynchronous: true
                                                 }
                                             }
-                                            Label {
+
+                                            ColumnLayout {
                                                 Layout.fillWidth: true
-                                                text: modelData.path ? modelData.path : modelData.desc
-                                                color: lab.colMuted
-                                                font.pixelSize: 11
-                                                elide: Text.ElideMiddle
+                                                spacing: 2
+                                                RowLayout {
+                                                    spacing: 6
+                                                    Label {
+                                                        text: modelData.label
+                                                        font.bold: true
+                                                        font.family: "monospace"
+                                                        font.pixelSize: 12
+                                                    }
+                                                    Label {
+                                                        text: modelData.path ? "loaded" : (modelData.req ? "required" : "optional")
+                                                        font.pixelSize: 11
+                                                        color: modelData.path ? lab.colSuccess : lab.colMuted
+                                                    }
+                                                }
+                                                Label {
+                                                    Layout.fillWidth: true
+                                                    text: modelData.path ? modelData.path : modelData.desc
+                                                    color: lab.colMuted
+                                                    font.pixelSize: 11
+                                                    elide: Text.ElideMiddle
+                                                }
+                                            }
+
+                                            LabIconButton {
+                                                visible: !modelData.req && modelData.path.length > 0
+                                                icon.name: "edit-clear"
+                                                icon.color: "transparent"
+                                                ToolTip.visible: hovered
+                                                ToolTip.text: "Clear optional layer (use auto-generated)"
+                                                Accessible.name: "Clear " + modelData.label
+                                                onClicked: {
+                                                    if (modelData.key === "glow") lab.pathGlow = "";
+                                                    else if (modelData.key === "normal") lab.pathNormal = "";
+                                                }
+                                            }
+
+                                            Button {
+                                                text: "Browse…"
+                                                Accessible.name: "Browse for " + modelData.label
+                                                onClicked: {
+                                                    lab.activeLayerTarget = modelData.key;
+                                                    layerFileDialog.open();
+                                                }
                                             }
                                         }
 
-                                        ToolButton {
-                                            visible: !modelData.req && modelData.path.length > 0
-                                            icon.name: "edit-clear"
-                                            icon.color: "transparent"
-                                            ToolTip.visible: hovered
-                                            ToolTip.text: "Clear optional layer (use auto-generated)"
-                                            Accessible.name: "Clear " + modelData.label
-                                            onClicked: {
-                                                if (modelData.key === "glow") lab.pathGlow = "";
-                                                else if (modelData.key === "normal") lab.pathNormal = "";
-                                            }
+                                        Rectangle {
+                                            Layout.fillWidth: true
+                                            height: 1
+                                            color: lab.colBorderSoft
+                                            visible: index < 3
                                         }
-
-                                        Button {
-                                            icon.name: "document-open"
-                                            icon.color: "transparent"
-                                            text: "Browse…"
-                                            Accessible.name: "Browse for " + modelData.label
-                                            onClicked: {
-                                                lab.activeLayerTarget = modelData.key;
-                                                layerFileDialog.open();
-                                            }
-                                        }
-                                    }
-
-                                    Rectangle {
-                                        Layout.fillWidth: true
-                                        height: 1
-                                        color: lab.colBorderSoft
-                                        visible: index < 3
                                     }
                                 }
                             }
@@ -1072,7 +1270,7 @@ Dialog {
                                 }
                             }
                             Button {
-                                highlighted: true
+                                highlighted: !lab.buildOk
                                 icon.name: "system-run"
                                 icon.color: "transparent"
                                 enabled: !lab.building && lab.computedId.length > 0 && lab.requiredLayersReady
@@ -1082,34 +1280,9 @@ Dialog {
                         }
 
                         // Build log box
-                        Rectangle {
-                            Layout.fillWidth: true
-                            implicitHeight: 136
-                            radius: 8
-                            color: Qt.rgba(0, 0, 0, 0.25)
-                            border.color: lab.colBorderSoft
-                            clip: true
-
-                            ScrollView {
-                                id: logScroll
-                                anchors.fill: parent
-                                anchors.margins: 8
-                                clip: true
-                                ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
-
-                                TextEdit {
-                                    width: logScroll.availableWidth
-                                    readOnly: true
-                                    selectByMouse: true
-                                    wrapMode: TextEdit.Wrap
-                                    color: lab.colText
-                                    font.family: "monospace"
-                                    font.pixelSize: 11
-                                    text: lab.buildLog.length > 0
-                                        ? lab.buildLog
-                                        : "Ready to compile."
-                                }
-                            }
+                        TextPanel {
+                            panelHeight: 126
+                            text: lab.buildLog.length > 0 ? lab.buildLog : "Ready to compile."
                         }
 
                         // Compiled preview thumbnails
@@ -1166,76 +1339,100 @@ Dialog {
 
                         Rectangle { Layout.fillWidth: true; height: 1; color: lab.colBorderSoft }
 
-                        // Test & Contribute (PR) shortcuts
-                        Label { text: "Local Override & Contribute (PR)"; font.bold: true; font.pixelSize: 13 }
-                        Label {
-                            Layout.fillWidth: true
-                            wrapMode: Text.WordWrap
-                            font.pixelSize: 11
-                            color: lab.colMuted
-                            text: "Compiling installs a local override in your user presets folder. To contribute, export directly into your linux-keyboard-presets clone (index.json is updated automatically), copy the PR description, and open a PR."
-                        }
-
-                        CheckBox {
-                            text: "Include source/ layers when exporting PR bundle"
-                            checked: lab.exportIncludeSource
-                            onToggled: lab.exportIncludeSource = checked
-                        }
-
-                        Flow {
+                        // Test locally
+                        RowLayout {
                             Layout.fillWidth: true
                             spacing: 8
 
-                            Button {
-                                highlighted: lab.buildOk
-                                icon.name: "view-preview"
-                                icon.color: "transparent"
-                                enabled: lab.buildOk && lab.builtDeviceId.length > 0
-                                text: "1. Preview on stage"
-                                onClicked: {
-                                    lab.previewPresetRequested(lab.builtDeviceId);
-                                    lab.close();
-                                }
-                            }
-                            Button {
-                                icon.name: "document-export"
-                                icon.color: "transparent"
-                                enabled: lab.buildOk && (lab.builtDeviceId.length > 0 || lab.computedId.length > 0)
-                                text: "2. Export PR bundle…"
-                                onClicked: exportPrDialog.open()
-                            }
-                            Button {
-                                icon.name: "edit-copy"
-                                enabled: lab.computedId.length > 0 || lab.builtDeviceId.length > 0
-                                text: "3. Copy PR description"
-                                onClicked: lab.copyPrTemplate()
-                            }
-                            Button {
-                                icon.name: "internet-web-browser"
-                                text: "4. Open PR on GitHub"
-                                onClicked: bridge.openPath("https://github.com/hireri/linux-keyboard-presets/compare")
+                            Label {
+                                text: "Test Locally"
+                                font.bold: true
+                                font.pixelSize: 13
+                                Layout.fillWidth: true
                             }
                             Button {
                                 icon.name: "folder-open"
                                 icon.color: "transparent"
                                 enabled: lab.builtPresetDir.length > 0
-                                text: "Open preset folder"
+                                text: "Open folder"
                                 onClicked: bridge.openPath(lab.builtPresetDir)
+                            }
+                            Button {
+                                highlighted: lab.buildOk
+                                icon.name: "view-preview"
+                                icon.color: "transparent"
+                                enabled: lab.buildOk && lab.builtDeviceId.length > 0
+                                text: "Preview on stage"
+                                onClicked: {
+                                    lab.previewPresetRequested(lab.builtDeviceId);
+                                    lab.close();
+                                }
+                            }
+                        }
+
+                        Rectangle { Layout.fillWidth: true; height: 1; color: lab.colBorderSoft }
+
+                        // Contribute (PR)
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 8
+
+                            Label { text: "Contribute to linux-keyboard-presets"; font.bold: true; font.pixelSize: 13 }
+                            Label {
+                                Layout.fillWidth: true
+                                wrapMode: Text.WordWrap
+                                font.pixelSize: 12
+                                color: lab.colMuted
+                                text: "Export into your linux-keyboard-presets clone (index.json updates automatically), copy the PR template, and open a PR."
+                            }
+
+                            CheckBox {
+                                text: "Include source/ layers in exported bundle"
+                                checked: lab.exportIncludeSource
+                                onToggled: lab.exportIncludeSource = checked
+                            }
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 8
+
+                                Button {
+                                    icon.name: "document-export"
+                                    icon.color: "transparent"
+                                    enabled: lab.buildOk && (lab.builtDeviceId.length > 0 || lab.computedId.length > 0)
+                                    text: "Export bundle…"
+                                    onClicked: exportPrDialog.open()
+                                }
+                                Button {
+                                    icon.name: "edit-copy"
+                                    enabled: lab.computedId.length > 0 || lab.builtDeviceId.length > 0
+                                    text: "Copy PR template"
+                                    onClicked: lab.copyPrTemplate()
+                                }
+                                Button {
+                                    icon.name: "internet-web-browser"
+                                    text: "Open GitHub PR"
+                                    onClicked: bridge.openPath("https://github.com/hireri/linux-keyboard-presets/compare")
+                                }
+                                Item { Layout.fillWidth: true }
                             }
                         }
                     }
                 }
             }
 
-            // Step navigation bar
+            // Step navigation bar (wizard steps only)
             RowLayout {
                 Layout.fillWidth: true
+                visible: lab.stepIndex > 0
                 spacing: 8
                 Button {
                     icon.name: "go-previous"
-                    text: "Back"
-                    enabled: lab.stepIndex > 0
-                    onClicked: lab.stepIndex--
+                    text: lab.stepIndex === 1 ? "Presets" : "Back"
+                    onClicked: {
+                        if (lab.stepIndex === 1) lab.refreshInstalledPresets();
+                        lab.stepIndex--;
+                    }
                 }
                 Item { Layout.fillWidth: true }
                 Button {
@@ -1245,6 +1442,47 @@ Dialog {
                     highlighted: true
                     onClicked: lab.stepIndex++
                 }
+            }
+        }
+    }
+
+    component LabIconButton: ToolButton {
+        icon.width: 16; icon.height: 16
+        implicitWidth: 30; implicitHeight: 30
+        topInset: 0; bottomInset: 0; leftInset: 0; rightInset: 0
+        topPadding: 4; bottomPadding: 4; leftPadding: 4; rightPadding: 4
+    }
+
+    component TextPanel: Rectangle {
+        id: textPanel
+        property string text: ""
+        property real panelHeight: 150
+        property color panelColor: lab.colBase
+
+        Layout.fillWidth: true
+        implicitHeight: panelHeight
+        radius: Math.min(8, lab.uiRadius)
+        color: panelColor
+        border.color: lab.colBorder
+        border.width: 1
+        clip: true
+
+        ScrollView {
+            id: panelScroll
+            anchors.fill: parent
+            anchors.margins: 8
+            clip: true
+            ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+
+            TextEdit {
+                width: panelScroll.availableWidth
+                readOnly: true
+                selectByMouse: true
+                wrapMode: TextEdit.Wrap
+                color: lab.colText
+                font.family: "monospace"
+                font.pixelSize: 11
+                text: textPanel.text
             }
         }
     }

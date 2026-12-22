@@ -53,6 +53,10 @@ QString formatSpecKey(const QString &raw) {
     return out;
 }
 
+bool hasManifestMetadata(const ArtPack &pack) {
+    return !pack.manifestName.isEmpty() || !pack.specs.empty();
+}
+
 void loadManifestMetadata(const QString &dir, ArtPack &pack) {
     QFile f(dir + QStringLiteral("/manifest.json"));
     if (!f.open(QIODevice::ReadOnly)) return;
@@ -82,7 +86,7 @@ bool tryLoadFromDir(const QString &dir, bool forceGeneric, ArtPack &pack) {
 
     if (forceGeneric) {
         pack.valid = false;
-        return !pack.manifestName.isEmpty() || !pack.specs.empty();
+        return hasManifestMetadata(pack);
     }
 
     const QString basePath = dir + QStringLiteral("/art_base.png");
@@ -94,7 +98,7 @@ bool tryLoadFromDir(const QString &dir, bool forceGeneric, ArtPack &pack) {
     if (!QFileInfo::exists(basePath) || !QFileInfo::exists(slotPath) ||
         !QFileInfo::exists(glowPath) || !QFileInfo::exists(normalPath) ||
         !loadRectsFile(rectsPath, pack.keyRects)) {
-        return !pack.manifestName.isEmpty() || !pack.specs.empty();
+        return hasManifestMetadata(pack);
     }
 
     pack.baseUrl = QUrl::fromLocalFile(basePath).toString();
@@ -127,22 +131,12 @@ ArtPack ArtPack::resolve(const std::string &deviceId, bool forceGeneric, const Q
     const bool genericOnly = forceGeneric || qEnvironmentVariableIntValue("LINUX_KEYBOARDS_FORCE_GENERIC") != 0;
     const QString id = QString::fromStdString(deviceId);
 
-    // 1. Installed preset in ~/.local/share/linux-keyboards/keyboards/<vid>_<pid>/ (or override)
+    // 1. Installed preset in ~/.local/share/linux-keyboards/keyboards/<vid>_<pid>/ (or custom dir / env override)
     if (tryLoadFromDir(keyboardsDir(customDir) + QLatin1Char('/') + id, genericOnly, pack)) {
         return pack;
     }
 
-    // 2. Sibling development presets repo: ../linux-keyboard-presets/keyboards/<vid>_<pid>/
-    const QString appDir = QCoreApplication::applicationDirPath();
-    const QStringList devCandidates = {
-        QDir::cleanPath(appDir + QStringLiteral("/../../../linux-keyboard-presets/keyboards/") + id),
-        QDir::cleanPath(appDir + QStringLiteral("/../../linux-keyboard-presets/keyboards/") + id),
-    };
-    for (const QString &cand : devCandidates) {
-        if (tryLoadFromDir(cand, genericOnly, pack)) return pack;
-    }
-
-    // 3. Downloaded runtime cache: ~/.cache/linux-keyboards/presets/<vid>_<pid>/
+    // 2. Legacy downloaded cache fallback: ~/.cache/linux-keyboards/presets/<vid>_<pid>/
     if (tryLoadFromDir(DefinitionFetcher::cachedPresetsDir() + QLatin1Char('/') + id, genericOnly, pack)) {
         return pack;
     }

@@ -1,4 +1,5 @@
 #include "definition_fetcher.h"
+#include "art_pack.h"
 
 #include <QCryptographicHash>
 #include <QDateTime>
@@ -21,7 +22,10 @@ namespace g70 {
 
 namespace {
 
-bool httpGet(const QString &urlStr, QByteArray &outBody, int timeoutMs = 5000) {
+bool httpGet(const QString &urlStr, QByteArray &outBody, int timeoutMs = 5000,
+             const DefinitionFetcher::ProgressCallback &progressCb = {},
+             const std::atomic<bool> *cancelFlag = nullptr) {
+    if (cancelFlag && cancelFlag->load()) return false;
     QNetworkAccessManager nam;
     QNetworkRequest req{QUrl(urlStr)};
     req.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
@@ -33,13 +37,36 @@ bool httpGet(const QString &urlStr, QByteArray &outBody, int timeoutMs = 5000) {
     QTimer timer;
     timer.setSingleShot(true);
     QObject::connect(&timer, &QTimer::timeout, reply, &QNetworkReply::abort);
+
+    QTimer cancelTimer;
+    if (cancelFlag) {
+        cancelTimer.setInterval(80);
+        QObject::connect(&cancelTimer, &QTimer::timeout, [&cancelFlag, reply]() {
+            if (cancelFlag->load()) reply->abort();
+        });
+        cancelTimer.start();
+    }
+
+    if (progressCb || cancelFlag) {
+        QObject::connect(reply, &QNetworkReply::downloadProgress,
+                         [&progressCb, cancelFlag, reply, &timer, timeoutMs](qint64 received, qint64 total) {
+            if (cancelFlag && cancelFlag->load()) {
+                reply->abort();
+                return;
+            }
+            timer.start(timeoutMs);
+            if (progressCb) progressCb(received, total);
+        });
+    }
     QObject::connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
     timer.start(timeoutMs);
     loop.exec();
     timer.stop();
+    cancelTimer.stop();
 
     const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-    const bool ok = (reply->error() == QNetworkReply::NoError && status >= 200 && status < 300);
+    const bool ok = (!cancelFlag || !cancelFlag->load())
+                 && (reply->error() == QNetworkReply::NoError && status >= 200 && status < 300);
     if (ok) outBody = reply->readAll();
     reply->deleteLater();
     return ok && !outBody.isEmpty();
@@ -161,17 +188,34 @@ QByteArray DefinitionFetcher::fetchRemoteIndex(const QString &repoRawBaseUrl, bo
 
 QString DefinitionFetcher::fetchRemotePreset(const std::string &deviceId,
                                              const QString &repoRawBaseUrl,
-                                             bool forceRefresh) {
+                                             bool forceRefresh,
+                                             const QString &destRoot,
+                                             const ProgressCallback &progressCb) {
     const QString id = QString::fromStdString(deviceId).trimmed().toLower();
     const QString base = repoRawBaseUrl.trimmed();
     if (id.isEmpty() || base.isEmpty()) return {};
 
-    const QString targetDir = cachedPresetsDir() + QLatin1Char('/') + id;
+    const QString presetsRoot = destRoot.trimmed().isEmpty() ? ArtPack::keyboardsDir() : destRoot.trimmed();
+    QDir().mkpath(presetsRoot);
+    const QString targetDir = presetsRoot + QLatin1Char('/') + id;
     const QString manifestPath = targetDir + QStringLiteral("/manifest.json");
     const QString missMarker = cachedPresetsDir() + QLatin1Char('/') + id + QStringLiteral(".miss");
 
     if (!forceRefresh) {
         if (QFileInfo::exists(manifestPath)) return targetDir;
+        // Migrate legacy cached preset from ~/.cache/linux-keyboards/presets/<id> into keyboardsDir()
+        const QString legacyDir = cachedPresetsDir() + QLatin1Char('/') + id;
+        if (QFileInfo::exists(legacyDir + QStringLiteral("/manifest.json"))) {
+            QDir().mkpath(targetDir);
+            for (const QFileInfo &fi : QDir(legacyDir).entryInfoList(QDir::Files | QDir::NoDotAndDotDot)) {
+                const QString dst = targetDir + QLatin1Char('/') + fi.fileName();
+                QFile::remove(dst);
+                QFile::copy(fi.absoluteFilePath(), dst);
+            }
+            writeAtomically(targetDir + QStringLiteral("/.online"), QByteArrayLiteral("1"));
+            QDir(legacyDir).removeRecursively();
+            if (QFileInfo::exists(manifestPath)) return targetDir;
+        }
         if (QFileInfo::exists(missMarker)) {
             const qint64 ageSecs = QFileInfo(missMarker).lastModified().secsTo(QDateTime::currentDateTime());
             if (ageSecs >= 0 && ageSecs < 6 * 3600) return {};
@@ -243,12 +287,19 @@ QString DefinitionFetcher::fetchRemotePreset(const std::string &deviceId,
                      << QStringLiteral("art_normal.png");
     }
 
+    const qint64 totalFiles = 1 + filesToFetch.size();
+    qint64 completedFiles = 1;
+    if (progressCb) progressCb(completedFiles, totalFiles);
+
     for (const QString &f : filesToFetch) {
         QByteArray data;
         if (httpGet(urlPrefix + f, data, 8000)) {
             writeAtomically(targetDir + QLatin1Char('/') + f, data);
         }
+        ++completedFiles;
+        if (progressCb) progressCb(completedFiles, totalFiles);
     }
+    writeAtomically(targetDir + QStringLiteral("/.online"), QByteArrayLiteral("1"));
     return targetDir;
 }
 
@@ -316,7 +367,10 @@ DriverReleaseInfo DefinitionFetcher::fetchDriverInfo(const QString &backend,
     return info;
 }
 
-QString DefinitionFetcher::downloadDriverBinary(const DriverReleaseInfo &info, QString *errorOut) {
+QString DefinitionFetcher::downloadDriverBinary(const DriverReleaseInfo &info,
+                                                QString *errorOut,
+                                                const ProgressCallback &progressCb,
+                                                const std::atomic<bool> *cancelFlag) {
     if (!info.valid()) {
         if (errorOut) *errorOut = QStringLiteral("Invalid driver release metadata");
         return {};
@@ -336,8 +390,12 @@ QString DefinitionFetcher::downloadDriverBinary(const DriverReleaseInfo &info, Q
     }
 
     QByteArray data;
-    if (!httpGet(info.url, data, 20000)) {
-        if (errorOut) *errorOut = QStringLiteral("Failed to download driver from %1").arg(info.url);
+    if (!httpGet(info.url, data, 20000, progressCb, cancelFlag)) {
+        if (cancelFlag && cancelFlag->load()) {
+            if (errorOut) *errorOut = QStringLiteral("Download cancelled");
+        } else if (errorOut) {
+            *errorOut = QStringLiteral("Failed to download driver from %1").arg(info.url);
+        }
         return {};
     }
 

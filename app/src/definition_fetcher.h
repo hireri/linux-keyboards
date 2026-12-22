@@ -7,7 +7,9 @@
 #pragma once
 
 #include <QString>
+#include <atomic>
 #include <cstdint>
+#include <functional>
 #include <string>
 
 namespace g70 {
@@ -33,12 +35,16 @@ public:
     // usevia.app if not yet cached. Returns empty QString if unavailable/offline.
     static QString fetchViaDefinition(uint16_t vid, uint16_t pid, bool forceRefresh = false);
 
+    using ProgressCallback = std::function<void(qint64 received, qint64 total)>;
+
     // Downloads a preset folder (manifest.json + optional layout.json, via.json, art pack)
-    // from a raw GitHub / HTTP base URL into cachedPresetsDir()/<deviceId>/ once.
+    // from a raw GitHub / HTTP base URL into `destRoot/<deviceId>/` (defaults to ArtPack::keyboardsDir()).
     // Returns the local preset directory on success, or empty QString if not found.
     static QString fetchRemotePreset(const std::string &deviceId,
                                      const QString &repoRawBaseUrl,
-                                     bool forceRefresh = false);
+                                     bool forceRefresh = false,
+                                     const QString &destRoot = {},
+                                     const ProgressCallback &progressCb = {});
 
     // Downloads and caches the remote presets index.json (returns raw JSON bytes or empty).
     static QByteArray fetchRemoteIndex(const QString &repoRawBaseUrl, bool forceRefresh = false);
@@ -50,7 +56,10 @@ public:
 
     // Downloads a driver binary, verifies HTTPS origin, ELF64 x86_64 header, and SHA-256
     // against info.sha256, records the approved hash, chmods +x, and installs into cachedDriversDir().
-    static QString downloadDriverBinary(const DriverReleaseInfo &info, QString *errorOut = nullptr);
+    static QString downloadDriverBinary(const DriverReleaseInfo &info,
+                                        QString *errorOut = nullptr,
+                                        const ProgressCallback &progressCb = {},
+                                        const std::atomic<bool> *cancelFlag = nullptr);
 
     // Re-verifies a cached driver binary's SHA-256 against the user-approved hash stored in QSettings.
     static bool verifyApprovedDriver(const QString &backend, const QString &binaryPath);

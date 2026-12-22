@@ -5,6 +5,8 @@
 #include <QElapsedTimer>
 #include <QFileSystemWatcher>
 #include <QImage>
+#include <QJsonArray>
+#include <QJsonObject>
 #include <QObject>
 #include <QProcess>
 #include <QQuickImageProvider>
@@ -112,6 +114,16 @@ class Bridge : public QObject {
     Q_PROPERTY(QString customPresetsDir READ customPresetsDir WRITE setCustomPresetsDir NOTIFY settingsChanged)
     Q_PROPERTY(QString presetsRepoUrl READ presetsRepoUrl WRITE setPresetsRepoUrl NOTIFY settingsChanged)
 
+    // Standard progress & driver-install state
+    Q_PROPERTY(bool busy READ busy NOTIFY busyChanged)
+    Q_PROPERTY(QString busyMessage READ busyMessage NOTIFY busyProgressChanged)
+    Q_PROPERTY(double busyProgress READ busyProgress NOTIFY busyProgressChanged)
+    Q_PROPERTY(bool presetDownloading READ presetDownloading NOTIFY presetDownloadChanged)
+    Q_PROPERTY(double presetDownloadProgress READ presetDownloadProgress NOTIFY presetDownloadChanged)
+    Q_PROPERTY(QVariantMap pendingDriver READ pendingDriver NOTIFY pendingDriverChanged)
+    Q_PROPERTY(bool driverInstalling READ driverInstalling NOTIFY driverInstallStateChanged)
+    Q_PROPERTY(QString driverInstallError READ driverInstallError NOTIFY driverInstallStateChanged)
+
 public:
     explicit Bridge(QObject *parent = nullptr);
     ~Bridge() override;
@@ -139,7 +151,9 @@ public:
     Q_INVOKABLE void reloadPresets();
     Q_INVOKABLE void fetchOnlineDefinitions(bool forceRefresh = false);
     Q_INVOKABLE void approveDriverInstall(const QString &backend);
+    Q_INVOKABLE void cancelDriverInstall();
     Q_INVOKABLE void dismissDriverInstall(const QString &backend);
+    Q_INVOKABLE void reopenDriverPrompt();
     Q_INVOKABLE void openPresetsFolder() const;
 
     // Preset Lab helpers
@@ -148,8 +162,11 @@ public:
     Q_INVOKABLE QVariantMap scanSourceFolder(const QString &folderUrlOrPath) const;
     Q_INVOKABLE QVariantMap parseViaJson(const QString &fileUrlOrPath) const;
     Q_INVOKABLE QVariantList installedPresets() const;
+    Q_INVOKABLE QVariantList installedDrivers() const;
     Q_INVOKABLE void compilePreset(const QVariantMap &spec);
     Q_INVOKABLE bool removeLocalPresetOverride(const QString &deviceId);
+    Q_INVOKABLE bool removeDriver(const QString &backend);
+    Q_INVOKABLE void openDriversFolder() const;
     Q_INVOKABLE QString exportPresetForPr(const QString &deviceId,
                                           const QString &destFolderUrlOrPath,
                                           bool includeSource = false) const;
@@ -232,6 +249,15 @@ public:
     QString presetsRepoUrl() const { return presetsRepoUrl_; }
     void setPresetsRepoUrl(const QString &url);
 
+    bool busy() const { return busy_; }
+    QString busyMessage() const { return busyMessage_; }
+    double busyProgress() const { return busyProgress_; }
+    bool presetDownloading() const { return presetDownloading_; }
+    double presetDownloadProgress() const { return presetDownloadProgress_; }
+    QVariantMap pendingDriver() const { return pendingDriver_; }
+    bool driverInstalling() const { return driverInstalling_; }
+    QString driverInstallError() const { return driverInstallError_; }
+
     QImage lutImage() const { return lut_; }
     QImage lutPrevImage() const { return lutPrev_; }
     QImage previewLutImage() const { return previewLut_; }
@@ -240,7 +266,7 @@ public:
     QImage previewLightmapImage() const { return previewLightmap_; }
 
 public slots:
-    void refresh();
+    void refresh(bool userInitiated = false);
     void readBattery();
     void setColor(int index, const QString &hex);
     void fillAll(const QString &hex);
@@ -278,6 +304,10 @@ signals:
     void colorChanged(int index, const QString &hex);
     void statusChanged(const QString &status);
     void busyChanged(bool busy);
+    void busyProgressChanged();
+    void presetDownloadChanged();
+    void pendingDriverChanged();
+    void driverInstallStateChanged();
     void jobDone(const QString &op, bool ok, const QString &message);
     void transportChanged(const QString &kind, int battery);
     void keymapLayerLoaded(int layer, const QStringList &labels);
@@ -293,7 +323,8 @@ signals:
     void presetBuildFinished(bool ok, const QString &deviceId, const QString &presetDir, const QString &message);
     void presetsFolderChanged();
     void driverInstallPrompt(const QString &backend, const QString &boardName,
-                             const QString &deviceId, const QString &sha256, qint64 sizeBytes);
+                             const QString &deviceId, const QString &sha256,
+                             qint64 sizeBytes, const QString &previewImageUrl);
     void actuationChanged();
     void liveTravelChanged();
     void liveTravelActiveChanged();
@@ -302,12 +333,21 @@ signals:
 private:
     g70::KeyboardBackend *probeAnyBackend();
     QStringList presetsSearchRoots() const;
+    void migrateLegacyCachedPresets();
+    void setProgress(const QString &message, double progress = -1.0);
+    void setPresetDownload(bool active, double progress = -1.0);
+    void setPendingDriver(const QVariantMap &info);
     void activateBackend(g70::KeyboardBackend *backend, bool offline);
     void clearBackend();
     void loadSettings();
     void updatePresetsWatcher();
     QString profilesFilePath() const;
     QString sessionFilePath() const;
+    bool readProfilesFile(QJsonObject &out) const;
+    void writeProfilesFile(const QJsonObject &root) const;
+    QJsonArray colorHexArray() const;
+    void applyProbeResult(g70::KeyboardBackend *found, const g70::DeviceInfo &inf);
+    void handleNoDevice();
     void refreshProfileList();
     void pushUndoSnapshot();
     void clearUndoHistory();
@@ -399,6 +439,16 @@ private:
     std::deque<std::function<void()>> jobs_;
     std::thread thread_;
     bool stop_ = false;
+    bool workerBusy_ = false;
+    bool busy_ = false;
+    QString busyMessage_;
+    double busyProgress_ = -1.0;
+    bool presetDownloading_ = false;
+    double presetDownloadProgress_ = -1.0;
+    QVariantMap pendingDriver_;
+    bool driverInstalling_ = false;
+    QString driverInstallError_;
+    std::atomic<bool> cancelDriverDownload_{false};
     std::string lastTransport_ = "none";
     std::string lastDeviceId_;
     int lastBattery_ = -1;

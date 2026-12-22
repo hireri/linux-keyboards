@@ -55,6 +55,32 @@ bool loadLayoutFile(const QString &path, std::vector<KeySpec> &out) {
     return !out.empty();
 }
 
+bool jsonBool(const QJsonObject &obj, const QString &key) {
+    return obj.value(key).toBool(false);
+}
+
+void parseCapabilities(const QJsonObject &capsObj, Capabilities &caps) {
+    caps.hasPerKeyRgb = jsonBool(capsObj, QStringLiteral("perKeyRgb"));
+    caps.hasEffects = jsonBool(capsObj, QStringLiteral("effects"));
+    caps.hasKeymap = jsonBool(capsObj, QStringLiteral("keymap"));
+    caps.hasReadBack = jsonBool(capsObj, QStringLiteral("readBack"));
+    caps.hasBattery = jsonBool(capsObj, QStringLiteral("battery"));
+    caps.hasActuation = jsonBool(capsObj, QStringLiteral("actuation"));
+    caps.hasRapidTrigger = jsonBool(capsObj, QStringLiteral("rapidTrigger"));
+    caps.hasDeadzone = jsonBool(capsObj, QStringLiteral("deadzone"));
+    caps.hasLiveTravel = jsonBool(capsObj, QStringLiteral("liveTravel"));
+    caps.hasSocd = jsonBool(capsObj, QStringLiteral("socd"));
+    caps.hasPollingRate = jsonBool(capsObj, QStringLiteral("pollingRate"));
+    caps.profileCount = capsObj.value(QStringLiteral("profiles")).toInt(0);
+    caps.minTravelMm = capsObj.value(QStringLiteral("minTravelMm")).toDouble(0.1);
+    caps.maxTravelMm = capsObj.value(QStringLiteral("maxTravelMm")).toDouble(3.4);
+    caps.travelStepMm = capsObj.value(QStringLiteral("stepMm")).toDouble(0.01);
+    for (const QJsonValue &rv : capsObj.value(QStringLiteral("pollingRates")).toArray()) {
+        const int hz = rv.toInt(0);
+        if (hz > 0) caps.pollingRates.push_back(hz);
+    }
+}
+
 bool loadPresetDir(const QString &dirPath, BoardPreset &out) {
     QFile mf(dirPath + QStringLiteral("/manifest.json"));
     if (!mf.open(QIODevice::ReadOnly)) return false;
@@ -80,25 +106,7 @@ bool loadPresetDir(const QString &dirPath, BoardPreset &out) {
 
     const QJsonObject capsObj = root.value(QStringLiteral("capabilities")).toObject();
     if (!capsObj.isEmpty()) {
-        p.caps.hasPerKeyRgb = capsObj.value(QStringLiteral("perKeyRgb")).toBool(false);
-        p.caps.hasEffects = capsObj.value(QStringLiteral("effects")).toBool(false);
-        p.caps.hasKeymap = capsObj.value(QStringLiteral("keymap")).toBool(false);
-        p.caps.hasReadBack = capsObj.value(QStringLiteral("readBack")).toBool(false);
-        p.caps.hasBattery = capsObj.value(QStringLiteral("battery")).toBool(false);
-        p.caps.hasActuation = capsObj.value(QStringLiteral("actuation")).toBool(false);
-        p.caps.hasRapidTrigger = capsObj.value(QStringLiteral("rapidTrigger")).toBool(false);
-        p.caps.hasDeadzone = capsObj.value(QStringLiteral("deadzone")).toBool(false);
-        p.caps.hasLiveTravel = capsObj.value(QStringLiteral("liveTravel")).toBool(false);
-        p.caps.hasSocd = capsObj.value(QStringLiteral("socd")).toBool(false);
-        p.caps.hasPollingRate = capsObj.value(QStringLiteral("pollingRate")).toBool(false);
-        p.caps.profileCount = capsObj.value(QStringLiteral("profiles")).toInt(0);
-        p.caps.minTravelMm = capsObj.value(QStringLiteral("minTravelMm")).toDouble(0.1);
-        p.caps.maxTravelMm = capsObj.value(QStringLiteral("maxTravelMm")).toDouble(3.4);
-        p.caps.travelStepMm = capsObj.value(QStringLiteral("stepMm")).toDouble(0.01);
-        for (const QJsonValue &rv : capsObj.value(QStringLiteral("pollingRates")).toArray()) {
-            const int hz = rv.toInt(0);
-            if (hz > 0) p.caps.pollingRates.push_back(hz);
-        }
+        parseCapabilities(capsObj, p.caps);
     }
 
     loadLayoutFile(dirPath + QStringLiteral("/layout.json"), p.layout);
@@ -109,9 +117,6 @@ bool loadPresetDir(const QString &dirPath, BoardPreset &out) {
 QStringList candidateRoots(const QString &customDir) {
     QStringList roots;
     roots << ArtPack::keyboardsDir(customDir);
-    const QString appDir = QCoreApplication::applicationDirPath();
-    roots << QDir::cleanPath(appDir + QStringLiteral("/../../../linux-keyboard-presets/keyboards"));
-    roots << QDir::cleanPath(appDir + QStringLiteral("/../../linux-keyboard-presets/keyboards"));
     roots << DefinitionFetcher::cachedPresetsDir();
     return roots;
 }
