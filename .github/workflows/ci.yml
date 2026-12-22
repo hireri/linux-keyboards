@@ -80,32 +80,33 @@ jobs:
           cmake --build app/build --config Release --parallel
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-  build-macos:
-    runs-on: macos-latest
-    steps:
-      - name: Checkout repository (SHA-256 safe)
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          git clone --depth=1 "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" .
-          git fetch --depth=1 origin "${GITHUB_SHA}"
-          git checkout "${GITHUB_SHA}"
-
-      - name: Install hidapi
-        run: brew install cmake ninja pkg-config hidapi
-
-      - name: Install Qt 6.8 (macOS)
-        uses: jurplel/install-qt-action@v4
-        with:
-          version: "6.8.3"
-          host: "mac"
-          target: "desktop"
-          arch: "clang_64"
-          modules: "qtshadertools"
-
-      - name: Configure & Build
-        run: |
-          cmake -S app -B app/build -G Ninja \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_PREFIX_PATH="${Qt6_DIR}"
-          cmake --build app/build -j"$(sysctl -n hw.ncpu)"
+  # Temporarily disabled while GitHub's hosted macOS runner queue is backed up
+  # build-macos:
+  #   runs-on: macos-latest
+  #   steps:
+  #     - name: Checkout repository (SHA-256 safe)
+  #       env:
+  #         GH_TOKEN: ${{ github.token }}
+  #       run: |
+  #         git clone --depth=1 "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" .
+  #         git fetch --depth=1 origin "${GITHUB_SHA}"
+  #         git checkout "${GITHUB_SHA}"
+  #
+  #     - name: Install hidapi
+  #       run: brew install cmake ninja pkg-config hidapi
+  #
+  #     - name: Install Qt 6.8 (macOS)
+  #       uses: jurplel/install-qt-action@v4
+  #       with:
+  #         version: "6.8.3"
+  #         host: "mac"
+  #         target: "desktop"
+  #         arch: "clang_64"
+  #         modules: "qtshadertools"
+  #
+  #     - name: Configure & Build
+  #       run: |
+  #         cmake -S app -B app/build -G Ninja \
+  #           -DCMAKE_BUILD_TYPE=Release \
+  #           -DCMAKE_PREFIX_PATH="${Qt6_DIR}"
+  #         cmake --build app/build -j"$(sysctl -n hw.ncpu)"
