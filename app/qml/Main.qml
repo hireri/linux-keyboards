@@ -2287,6 +2287,106 @@ ApplicationWindow {
         }
     }
 
+    // ------------------------------------------------------------------ Driver Install Consent Dialog
+    Dialog {
+        id: driverInstallDialog
+        title: "Download Keyboard Driver"
+        modal: true
+        anchors.centerIn: parent
+        width: Math.min(win.width - 64, 480)
+        leftPadding: 20; rightPadding: 20; topPadding: 8; bottomPadding: 16
+        header: Label { text: driverInstallDialog.title; font.bold: true; font.pixelSize: 15; leftPadding: 20; rightPadding: 20; topPadding: 16; bottomPadding: 6 }
+
+        property string driverBackend: ""
+        property string boardName: ""
+        property string deviceId: ""
+        property string sha256: ""
+        property int sizeBytes: 0
+
+        Connections {
+            target: bridge
+            function onDriverInstallPrompt(backend, boardName, deviceId, sha256, sizeBytes) {
+                driverInstallDialog.driverBackend = backend;
+                driverInstallDialog.boardName = boardName;
+                driverInstallDialog.deviceId = deviceId;
+                driverInstallDialog.sha256 = sha256;
+                driverInstallDialog.sizeBytes = sizeBytes;
+                driverInstallDialog.open();
+            }
+        }
+
+        ColumnLayout {
+            width: parent.width
+            spacing: 10
+
+            Label {
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+                text: "Detected <b>" + driverInstallDialog.boardName + "</b> (<code>" + driverInstallDialog.deviceId
+                    + "</code>). This keyboard uses the external <code>" + driverInstallDialog.driverBackend
+                    + "</code> driver from <code>linux-keyboard-presets</code>."
+            }
+
+            Rectangle {
+                Layout.fillWidth: true
+                implicitHeight: shaCol.implicitHeight + 16
+                radius: 6
+                color: Qt.rgba(0, 0, 0, 0.22)
+                border.color: win.colBorderSoft
+
+                ColumnLayout {
+                    id: shaCol
+                    anchors.fill: parent
+                    anchors.margins: 8
+                    spacing: 4
+                    Label {
+                        text: "Binary: lk-driver-" + driverInstallDialog.driverBackend + " ("
+                            + Math.max(1, Math.round(driverInstallDialog.sizeBytes / 1024)) + " KB)"
+                        font.family: "monospace"
+                        font.pixelSize: 11
+                    }
+                    Label {
+                        Layout.fillWidth: true
+                        wrapMode: Text.WrapAnywhere
+                        text: "SHA-256: " + driverInstallDialog.sha256
+                        font.family: "monospace"
+                        font.pixelSize: 10
+                        color: win.colMuted
+                    }
+                }
+            }
+
+            Label {
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+                font.pixelSize: 11
+                color: win.colMuted
+                text: "The binary's SHA-256 checksum will be verified before running. You will only be asked once per driver."
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                Item { Layout.fillWidth: true }
+                Button {
+                    text: "Cancel"
+                    onClicked: {
+                        bridge.dismissDriverInstall(driverInstallDialog.driverBackend);
+                        driverInstallDialog.close();
+                    }
+                }
+                Button {
+                    highlighted: true
+                    icon.name: "download"
+                    text: "Download & Enable"
+                    onClicked: {
+                        bridge.approveDriverInstall(driverInstallDialog.driverBackend);
+                        driverInstallDialog.close();
+                    }
+                }
+            }
+        }
+    }
+
     ColorDialog {
         id: picker
         title: "Brush colour"

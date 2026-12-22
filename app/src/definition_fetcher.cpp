@@ -1,5 +1,6 @@
 #include "definition_fetcher.h"
 
+#include <QCryptographicHash>
 #include <QDateTime>
 #include <QDir>
 #include <QEventLoop>
@@ -82,6 +83,12 @@ QString DefinitionFetcher::cachedViaDir() {
 
 QString DefinitionFetcher::cachedPresetsDir() {
     const QString dir = cacheRoot() + QStringLiteral("/presets");
+    QDir().mkpath(dir);
+    return dir;
+}
+
+QString DefinitionFetcher::cachedDriversDir() {
+    const QString dir = cacheRoot() + QStringLiteral("/drivers");
     QDir().mkpath(dir);
     return dir;
 }
@@ -242,6 +249,108 @@ QString DefinitionFetcher::fetchRemotePreset(const std::string &deviceId,
         }
     }
     return targetDir;
+}
+
+namespace {
+
+// Derive https://github.com/<owner>/<repo>/releases/download/drivers/drivers.json
+// from https://raw.githubusercontent.com/<owner>/<repo>/<branch>
+QString deriveDriversManifestUrl(const QString &repoRawBaseUrl) {
+    const QUrl u(repoRawBaseUrl.trimmed());
+    if (u.host() == QLatin1String("raw.githubusercontent.com")) {
+        const QStringList parts = u.path().split(QLatin1Char('/'), Qt::SkipEmptyParts);
+        if (parts.size() >= 2) {
+            return QStringLiteral("https://github.com/%1/%2/releases/download/drivers/drivers.json")
+                .arg(parts[0], parts[1]);
+        }
+    }
+    return QStringLiteral("https://github.com/hireri/linux-keyboard-presets/releases/download/drivers/drivers.json");
+}
+
+}  // namespace
+
+DriverReleaseInfo DefinitionFetcher::fetchDriverInfo(const QString &backend,
+                                                     const QString &repoRawBaseUrl,
+                                                     bool forceRefresh) {
+    const QString key = backend.trimmed().toLower();
+    if (key.isEmpty()) return {};
+
+    const QString manifestPath = cachedDriversDir() + QStringLiteral("/drivers.json");
+    QByteArray body;
+    bool loadedFromCache = false;
+    if (!forceRefresh && QFileInfo::exists(manifestPath)) {
+        const qint64 ageSecs = QFileInfo(manifestPath).lastModified().secsTo(QDateTime::currentDateTime());
+        if (ageSecs >= 0 && ageSecs < 6 * 3600) {
+            QFile f(manifestPath);
+            if (f.open(QIODevice::ReadOnly)) {
+                body = f.readAll();
+                loadedFromCache = !body.isEmpty();
+            }
+        }
+    }
+    if (!loadedFromCache) {
+        const QString url = deriveDriversManifestUrl(repoRawBaseUrl);
+        if (httpGet(url, body, 8000) && QJsonDocument::fromJson(body).isObject()) {
+            writeAtomically(manifestPath, body);
+        } else if (QFileInfo::exists(manifestPath)) {
+            QFile f(manifestPath);
+            if (f.open(QIODevice::ReadOnly)) body = f.readAll();
+        }
+    }
+    if (body.isEmpty()) return {};
+
+    const QJsonObject root = QJsonDocument::fromJson(body).object();
+    const int protoVer = root.value(QStringLiteral("protocolVersion")).toInt(0);
+    const QJsonObject drvObj = root.value(QStringLiteral("drivers")).toObject().value(key).toObject();
+    const QJsonObject archObj = drvObj.value(QStringLiteral("linux-x86_64")).toObject();
+    if (archObj.isEmpty()) return {};
+
+    DriverReleaseInfo info;
+    info.backend = key;
+    info.filename = archObj.value(QStringLiteral("filename")).toString();
+    info.url = archObj.value(QStringLiteral("url")).toString();
+    info.sha256 = archObj.value(QStringLiteral("sha256")).toString().trimmed().toLower();
+    info.size = archObj.value(QStringLiteral("size")).toInteger(0);
+    info.protocolVersion = protoVer;
+    return info;
+}
+
+QString DefinitionFetcher::downloadDriverBinary(const DriverReleaseInfo &info, QString *errorOut) {
+    if (!info.valid()) {
+        if (errorOut) *errorOut = QStringLiteral("Invalid driver release metadata");
+        return {};
+    }
+    if (info.protocolVersion != 1) {
+        if (errorOut) *errorOut = QStringLiteral("Unsupported driver protocol version (%1)").arg(info.protocolVersion);
+        return {};
+    }
+
+    QByteArray data;
+    if (!httpGet(info.url, data, 20000)) {
+        if (errorOut) *errorOut = QStringLiteral("Failed to download driver from %1").arg(info.url);
+        return {};
+    }
+
+    const QString actualSha = QString::fromLatin1(
+        QCryptographicHash::hash(data, QCryptographicHash::Sha256).toHex()).toLower();
+    if (actualSha != info.sha256) {
+        if (errorOut) {
+            *errorOut = QStringLiteral("SHA-256 mismatch for %1 (expected %2, got %3)")
+                .arg(info.backend, info.sha256.left(12), actualSha.left(12));
+        }
+        return {};
+    }
+
+    const QString destPath = cachedDriversDir() + QStringLiteral("/lk-driver-") + info.backend;
+    if (!writeAtomically(destPath, data)) {
+        if (errorOut) *errorOut = QStringLiteral("Failed to write driver binary to %1").arg(destPath);
+        return {};
+    }
+    QFile::setPermissions(destPath,
+        QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner |
+        QFileDevice::ReadGroup | QFileDevice::ExeGroup |
+        QFileDevice::ReadOther | QFileDevice::ExeOther);
+    return destPath;
 }
 
 }  // namespace g70

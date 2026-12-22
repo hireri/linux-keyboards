@@ -12,11 +12,22 @@
 
 namespace g70 {
 
+struct DriverReleaseInfo {
+    QString backend;
+    QString filename;
+    QString url;
+    QString sha256;
+    qint64 size = 0;
+    int protocolVersion = 0;
+    bool valid() const { return !backend.isEmpty() && !url.isEmpty() && sha256.size() == 64; }
+};
+
 class DefinitionFetcher {
 public:
     static QString cacheRoot();
     static QString cachedViaDir();
     static QString cachedPresetsDir();
+    static QString cachedDriversDir();
 
     // Returns local file path to cached VIA JSON for (vid, pid), downloading once from
     // usevia.app if not yet cached. Returns empty QString if unavailable/offline.
@@ -31,6 +42,15 @@ public:
 
     // Downloads and caches the remote presets index.json (returns raw JSON bytes or empty).
     static QByteArray fetchRemoteIndex(const QString &repoRawBaseUrl, bool forceRefresh = false);
+
+    // Fetches drivers.json from the presets repo's rolling `drivers` release and looks up `backend`.
+    static DriverReleaseInfo fetchDriverInfo(const QString &backend,
+                                             const QString &repoRawBaseUrl,
+                                             bool forceRefresh = false);
+
+    // Downloads a driver binary, verifies its SHA-256 against info.sha256, chmods +x,
+    // and installs it into cachedDriversDir()/lk-driver-<backend>.
+    static QString downloadDriverBinary(const DriverReleaseInfo &info, QString *errorOut = nullptr);
 };
 
 }  // namespace g70

@@ -1,14 +1,24 @@
 // Abstract keyboard device interface: decouples UI & lighting engine from hardware protocols.
-// Backends implement this for Galaxy 70 (Sonix USB/2.4GHz), QMK/VIA Raw HID, etc.
+// Built-in: QMK/VIA Raw HID. External protocols run via ProcessBackend (lk-driver-<backend>).
 #pragma once
 
 #include <cstdint>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
-#include "driver.h"  // g70::Rgb
-
 namespace g70 {
+
+struct Rgb {
+    uint8_t r = 0, g = 0, b = 0;
+};
+
+constexpr int kSlots = 144;
+
+class DeviceError : public std::runtime_error {
+public:
+    using std::runtime_error::runtime_error;
+};
 
 struct KeySpec {
     std::string label;

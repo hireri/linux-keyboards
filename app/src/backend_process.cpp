@@ -1,0 +1,544 @@
+#include "backend_process.h"
+
+#include "definition_fetcher.h"
+
+#include <QCoreApplication>
+#include <QDir>
+#include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QStandardPaths>
+
+#include <cerrno>
+#include <csignal>
+#include <cstdlib>
+#include <cstring>
+#include <fcntl.h>
+#include <poll.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+namespace g70 {
+
+namespace {
+
+constexpr int kExpectedProtocolVersion = 1;
+
+QStringList driverSearchDirs() {
+    QStringList dirs;
+    dirs << QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation)
+            + QStringLiteral("/linux-keyboards/drivers");
+    dirs << DefinitionFetcher::cachedDriversDir();
+    const QString appDir = QCoreApplication::applicationDirPath();
+    dirs << QDir::cleanPath(appDir + QStringLiteral("/../../../linux-keyboard-presets/drivers/build"));
+    dirs << QDir::cleanPath(appDir + QStringLiteral("/../../linux-keyboard-presets/drivers/build"));
+    return dirs;
+}
+
+PreviewKind previewKindFromInt(int v) {
+    if (v < int(PreviewKind::None) || v > int(PreviewKind::GradientLR)) {
+        return PreviewKind::None;
+    }
+    return static_cast<PreviewKind>(v);
+}
+
+DeviceInfo parseDeviceInfo(const QJsonObject &o, const std::string &fallbackBackend) {
+    DeviceInfo d;
+    d.id = o.value(QStringLiteral("id")).toString().toStdString();
+    d.name = o.value(QStringLiteral("name")).toString().toStdString();
+    d.vid = uint16_t(o.value(QStringLiteral("vid")).toInt(0));
+    d.pid = uint16_t(o.value(QStringLiteral("pid")).toInt(0));
+    d.backend = o.value(QStringLiteral("backend")).toString(QString::fromStdString(fallbackBackend)).toStdString();
+    d.transport = o.value(QStringLiteral("transport")).toString(QStringLiteral("none")).toStdString();
+    d.battery = o.value(QStringLiteral("battery")).toInt(-1);
+
+    const QJsonObject c = o.value(QStringLiteral("caps")).toObject();
+    d.caps.hasPerKeyRgb = c.value(QStringLiteral("hasPerKeyRgb")).toBool(false);
+    d.caps.hasEffects = c.value(QStringLiteral("hasEffects")).toBool(false);
+    d.caps.hasKeymap = c.value(QStringLiteral("hasKeymap")).toBool(false);
+    d.caps.hasReadBack = c.value(QStringLiteral("hasReadBack")).toBool(false);
+    d.caps.hasBattery = c.value(QStringLiteral("hasBattery")).toBool(false);
+    d.caps.maxBrightness = c.value(QStringLiteral("maxBrightness")).toInt(5);
+    d.caps.maxSpeed = c.value(QStringLiteral("maxSpeed")).toInt(5);
+    d.caps.hasActuation = c.value(QStringLiteral("hasActuation")).toBool(false);
+    d.caps.hasRapidTrigger = c.value(QStringLiteral("hasRapidTrigger")).toBool(false);
+    d.caps.hasDeadzone = c.value(QStringLiteral("hasDeadzone")).toBool(false);
+    d.caps.hasLiveTravel = c.value(QStringLiteral("hasLiveTravel")).toBool(false);
+    d.caps.hasSocd = c.value(QStringLiteral("hasSocd")).toBool(false);
+    d.caps.hasPollingRate = c.value(QStringLiteral("hasPollingRate")).toBool(false);
+    d.caps.profileCount = c.value(QStringLiteral("profileCount")).toInt(0);
+    d.caps.minTravelMm = c.value(QStringLiteral("minTravelMm")).toDouble(0.1);
+    d.caps.maxTravelMm = c.value(QStringLiteral("maxTravelMm")).toDouble(3.4);
+    d.caps.travelStepMm = c.value(QStringLiteral("travelStepMm")).toDouble(0.01);
+    for (const QJsonValue &rv : c.value(QStringLiteral("pollingRates")).toArray()) {
+        const int hz = rv.toInt(0);
+        if (hz > 0) d.caps.pollingRates.push_back(hz);
+    }
+    return d;
+}
+
+}  // namespace
+
+QString ProcessBackend::findDriverBinary(const std::string &backend) {
+    const QString name = QString::fromStdString(backend).trimmed().toLower();
+    if (name.isEmpty()) return {};
+    const QString exeName = QStringLiteral("lk-driver-") + name;
+
+    for (const QString &dir : driverSearchDirs()) {
+        const QString direct = dir + QLatin1Char('/') + exeName;
+        if (QFileInfo(direct).isExecutable()) return direct;
+        const QString nested = dir + QLatin1Char('/') + name + QLatin1Char('/') + exeName;
+        if (QFileInfo(nested).isExecutable()) return nested;
+    }
+    return {};
+}
+
+ProcessBackend::ProcessBackend(std::string backendName)
+    : backendName_(std::move(backendName)) {
+    info_.backend = backendName_;
+}
+
+ProcessBackend::~ProcessBackend() {
+    stopProcess();
+}
+
+void ProcessBackend::setPresetsContext(const QString &presetDir, const QStringList &presetsRoots) {
+    std::lock_guard<std::mutex> lk(rpcMu_);
+    presetDir_ = presetDir;
+    presetsRoots_ = presetsRoots;
+}
+
+DeviceInfo ProcessBackend::info() const {
+    std::lock_guard<std::mutex> lk(rpcMu_);
+    return info_;
+}
+
+void ProcessBackend::stopProcess() {
+    if (writeFd_ >= 0) { ::close(writeFd_); writeFd_ = -1; }
+    if (readFd_ >= 0) { ::close(readFd_); readFd_ = -1; }
+    if (pid_ > 0) {
+        ::kill(pid_, SIGTERM);
+        int status = 0;
+        for (int i = 0; i < 10; ++i) {
+            if (::waitpid(pid_, &status, WNOHANG) == pid_) { pid_ = -1; break; }
+            ::usleep(10000);
+        }
+        if (pid_ > 0) {
+            ::kill(pid_, SIGKILL);
+            ::waitpid(pid_, &status, 0);
+            pid_ = -1;
+        }
+    }
+    readBuf_.clear();
+}
+
+bool ProcessBackend::ensureRunning() {
+    if (pid_ > 0) {
+        int st = 0;
+        if (::waitpid(pid_, &st, WNOHANG) == 0) return true;
+        stopProcess();
+    }
+
+    binaryPath_ = findDriverBinary(backendName_);
+    if (binaryPath_.isEmpty()) return false;
+
+    int inPipe[2] = {-1, -1};
+    int outPipe[2] = {-1, -1};
+    if (::pipe(inPipe) != 0) return false;
+    if (::pipe(outPipe) != 0) {
+        ::close(inPipe[0]); ::close(inPipe[1]);
+        return false;
+    }
+
+    const std::string exeUtf8 = binaryPath_.toStdString();
+    const pid_t child = ::fork();
+    if (child < 0) {
+        ::close(inPipe[0]); ::close(inPipe[1]);
+        ::close(outPipe[0]); ::close(outPipe[1]);
+        return false;
+    }
+
+    if (child == 0) {
+        ::dup2(inPipe[0], STDIN_FILENO);
+        ::dup2(outPipe[1], STDOUT_FILENO);
+        ::close(inPipe[0]); ::close(inPipe[1]);
+        ::close(outPipe[0]); ::close(outPipe[1]);
+
+        // Inside an AppImage, strip APPDIR entries from LD_LIBRARY_PATH so standalone
+        // driver binaries use the host system libraries cleanly.
+        if (const char *appDir = std::getenv("APPDIR"); appDir && *appDir) {
+            if (const char *ld = std::getenv("LD_LIBRARY_PATH"); ld && *ld) {
+                std::string filtered;
+                const std::string prefix(appDir);
+                const char *p = ld;
+                while (*p) {
+                    const char *colon = std::strchr(p, ':');
+                    std::string seg = colon ? std::string(p, colon - p) : std::string(p);
+                    if (!seg.empty() && seg.rfind(prefix, 0) != 0) {
+                        if (!filtered.empty()) filtered.push_back(':');
+                        filtered += seg;
+                    }
+                    if (!colon) break;
+                    p = colon + 1;
+                }
+                if (filtered.empty()) ::unsetenv("LD_LIBRARY_PATH");
+                else ::setenv("LD_LIBRARY_PATH", filtered.c_str(), 1);
+            }
+        }
+
+        char *const argv[] = {const_cast<char *>(exeUtf8.c_str()), nullptr};
+        ::execv(exeUtf8.c_str(), argv);
+        ::_exit(127);
+    }
+
+    ::close(inPipe[0]);
+    ::close(outPipe[1]);
+    pid_ = int(child);
+    writeFd_ = inPipe[1];
+    readFd_ = outPipe[0];
+    readBuf_.clear();
+
+    // Handshake & protocol version check
+    try {
+        const QJsonObject hello = call(QStringLiteral("hello"), {}, 2000).toObject();
+        if (hello.value(QStringLiteral("protocolVersion")).toInt(0) != kExpectedProtocolVersion) {
+            stopProcess();
+            return false;
+        }
+    } catch (...) {
+        stopProcess();
+        return false;
+    }
+    return true;
+}
+
+QJsonValue ProcessBackend::call(const QString &method, const QJsonObject &params, int timeoutMs) {
+    if (writeFd_ < 0 || readFd_ < 0) {
+        throw DeviceError("Driver process is not running");
+    }
+
+    const int reqId = nextId_++;
+    QJsonObject req;
+    req.insert(QStringLiteral("id"), reqId);
+    req.insert(QStringLiteral("method"), method);
+    if (!params.isEmpty()) req.insert(QStringLiteral("params"), params);
+    QByteArray line = QJsonDocument(req).toJson(QJsonDocument::Compact);
+    line.append('\n');
+
+    const char *ptr = line.constData();
+    ssize_t rem = line.size();
+    while (rem > 0) {
+        const ssize_t n = ::write(writeFd_, ptr, size_t(rem));
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            stopProcess();
+            throw DeviceError("Lost connection to driver process");
+        }
+        ptr += n;
+        rem -= n;
+    }
+
+    // Read newline-terminated JSON response
+    while (true) {
+        const size_t nl = readBuf_.find('\n');
+        if (nl != std::string::npos) {
+            std::string respLine = readBuf_.substr(0, nl);
+            readBuf_.erase(0, nl + 1);
+            const QJsonDocument doc = QJsonDocument::fromJson(
+                QByteArray::fromRawData(respLine.data(), int(respLine.size())));
+            if (!doc.isObject()) throw DeviceError("Malformed JSON from driver process");
+            const QJsonObject obj = doc.object();
+            if (obj.contains(QStringLiteral("error"))) {
+                throw DeviceError(obj.value(QStringLiteral("error")).toString().toStdString());
+            }
+            return obj.value(QStringLiteral("result"));
+        }
+
+        pollfd pfd{};
+        pfd.fd = readFd_;
+        pfd.events = POLLIN;
+        const int pr = ::poll(&pfd, 1, timeoutMs);
+        if (pr == 0) {
+            throw DeviceError("Driver request timed out (" + method.toStdString() + ")");
+        }
+        if (pr < 0) {
+            if (errno == EINTR) continue;
+            stopProcess();
+            throw DeviceError("Driver pipe poll failed");
+        }
+        char tmp[4096];
+        const ssize_t n = ::read(readFd_, tmp, sizeof(tmp));
+        if (n <= 0) {
+            stopProcess();
+            throw DeviceError("Driver process exited unexpectedly");
+        }
+        readBuf_.append(tmp, size_t(n));
+    }
+}
+
+void ProcessBackend::refreshStaticMetadata() {
+    const QJsonArray layArr = call(QStringLiteral("layout")).toArray();
+    layout_.clear();
+    layout_.reserve(size_t(layArr.size()));
+    for (const QJsonValue &v : layArr) {
+        const QJsonObject o = v.toObject();
+        KeySpec k;
+        k.label = o.value(QStringLiteral("label")).toString().toStdString();
+        k.slot = o.value(QStringLiteral("slot")).toInt(0);
+        k.row = o.value(QStringLiteral("row")).toInt(0);
+        k.col = o.value(QStringLiteral("col")).toInt(0);
+        k.x = o.value(QStringLiteral("x")).toDouble(0.0);
+        k.y = o.value(QStringLiteral("y")).toDouble(0.0);
+        k.w = o.value(QStringLiteral("w")).toDouble(1.0);
+        k.h = o.value(QStringLiteral("h")).toDouble(1.0);
+        k.hwPos = o.value(QStringLiteral("hwPos")).toInt(0);
+        layout_.push_back(std::move(k));
+    }
+
+    const QJsonArray effArr = call(QStringLiteral("effects")).toArray();
+    effects_.clear();
+    effects_.reserve(size_t(effArr.size()));
+    for (const QJsonValue &v : effArr) {
+        const QJsonObject o = v.toObject();
+        EffectSpec e;
+        e.id = o.value(QStringLiteral("id")).toInt(0);
+        e.name = o.value(QStringLiteral("name")).toString().toStdString();
+        e.isOff = o.value(QStringLiteral("isOff")).toBool(false);
+        e.alwaysRainbow = o.value(QStringLiteral("alwaysRainbow")).toBool(false);
+        e.usesSpeed = o.value(QStringLiteral("usesSpeed")).toBool(true);
+        e.usesDirection = o.value(QStringLiteral("usesDirection")).toBool(false);
+        e.isReactive = o.value(QStringLiteral("isReactive")).toBool(false);
+        e.preview = previewKindFromInt(o.value(QStringLiteral("preview")).toInt(0));
+        effects_.push_back(std::move(e));
+    }
+    metadataLoaded_ = true;
+}
+
+bool ProcessBackend::probe() {
+    std::lock_guard<std::mutex> lk(rpcMu_);
+    if (!ensureRunning()) return false;
+    try {
+        QJsonObject params;
+        if (!presetDir_.isEmpty()) params.insert(QStringLiteral("presetDir"), presetDir_);
+        if (!presetsRoots_.isEmpty()) {
+            QJsonArray arr;
+            for (const QString &r : presetsRoots_) arr.append(r);
+            params.insert(QStringLiteral("presetsRoots"), arr);
+        }
+        const QJsonObject res = call(QStringLiteral("probe"), params, 3000).toObject();
+        const bool connected = res.value(QStringLiteral("connected")).toBool(false);
+        const DeviceInfo newInfo = parseDeviceInfo(res.value(QStringLiteral("info")).toObject(), backendName_);
+        const bool idChanged = (newInfo.id != info_.id);
+        info_ = newInfo;
+        if (connected && (!metadataLoaded_ || idChanged || layout_.empty())) {
+            refreshStaticMetadata();
+        }
+        return connected;
+    } catch (...) {
+        return false;
+    }
+}
+
+int ProcessBackend::readBattery() {
+    std::lock_guard<std::mutex> lk(rpcMu_);
+    if (!ensureRunning()) return -1;
+    try {
+        const int b = call(QStringLiteral("read_battery")).toObject().value(QStringLiteral("battery")).toInt(-1);
+        info_.battery = b;
+        return b;
+    } catch (...) {
+        return -1;
+    }
+}
+
+void ProcessBackend::applyPerKey(const std::vector<Rgb> &colors, int brightness) {
+    std::lock_guard<std::mutex> lk(rpcMu_);
+    if (!ensureRunning()) throw DeviceError("Driver not running");
+    QJsonArray arr;
+    for (const auto &c : colors) {
+        QJsonArray rgb;
+        rgb.append(int(c.r)); rgb.append(int(c.g)); rgb.append(int(c.b));
+        arr.append(rgb);
+    }
+    QJsonObject params;
+    params.insert(QStringLiteral("colors"), arr);
+    params.insert(QStringLiteral("brightness"), brightness);
+    call(QStringLiteral("apply_per_key"), params, 5000);
+}
+
+std::vector<Rgb> ProcessBackend::readPerKey() {
+    std::lock_guard<std::mutex> lk(rpcMu_);
+    if (!ensureRunning()) throw DeviceError("Driver not running");
+    const QJsonArray arr = call(QStringLiteral("read_per_key"), {}, 5000).toObject().value(QStringLiteral("colors")).toArray();
+    std::vector<Rgb> out;
+    out.reserve(size_t(arr.size()));
+    for (const QJsonValue &v : arr) {
+        const QJsonArray c = v.toArray();
+        if (c.size() >= 3) out.push_back({uint8_t(c[0].toInt()), uint8_t(c[1].toInt()), uint8_t(c[2].toInt())});
+        else out.push_back({0, 0, 0});
+    }
+    return out;
+}
+
+void ProcessBackend::applyEffect(int effectId, Rgb color, int brightness, int speed,
+                                 int direction, bool colorful) {
+    std::lock_guard<std::mutex> lk(rpcMu_);
+    if (!ensureRunning()) throw DeviceError("Driver not running");
+    QJsonArray rgb;
+    rgb.append(int(color.r)); rgb.append(int(color.g)); rgb.append(int(color.b));
+    QJsonObject params;
+    params.insert(QStringLiteral("effectId"), effectId);
+    params.insert(QStringLiteral("color"), rgb);
+    params.insert(QStringLiteral("brightness"), brightness);
+    params.insert(QStringLiteral("speed"), speed);
+    params.insert(QStringLiteral("direction"), direction);
+    params.insert(QStringLiteral("colorful"), colorful);
+    call(QStringLiteral("apply_effect"), params, 4000);
+}
+
+std::vector<KeyActuation> ProcessBackend::readActuationAll() {
+    std::lock_guard<std::mutex> lk(rpcMu_);
+    if (!ensureRunning()) throw DeviceError("Driver not running");
+    const QJsonArray keys = call(QStringLiteral("read_actuation"), {}, 6000).toObject().value(QStringLiteral("keys")).toArray();
+    std::vector<KeyActuation> out;
+    out.reserve(size_t(keys.size()));
+    for (const QJsonValue &v : keys) {
+        const QJsonObject o = v.toObject();
+        KeyActuation a;
+        a.actuationMm = o.value(QStringLiteral("actuationMm")).toDouble(1.6);
+        a.rapidTrigger = o.value(QStringLiteral("rapidTrigger")).toBool(false);
+        a.rtPressMm = o.value(QStringLiteral("rtPressMm")).toDouble(0.2);
+        a.rtReleaseMm = o.value(QStringLiteral("rtReleaseMm")).toDouble(0.2);
+        a.deadzoneTopMm = o.value(QStringLiteral("deadzoneTopMm")).toDouble(0.1);
+        a.deadzoneBottomMm = o.value(QStringLiteral("deadzoneBottomMm")).toDouble(0.1);
+        a.deadzoneEnabled = o.value(QStringLiteral("deadzoneEnabled")).toBool(false);
+        out.push_back(a);
+    }
+    return out;
+}
+
+void ProcessBackend::applyActuation(const std::vector<int> &keyIndices, const KeyActuation &cfg) {
+    std::lock_guard<std::mutex> lk(rpcMu_);
+    if (!ensureRunning()) throw DeviceError("Driver not running");
+    QJsonArray idx;
+    for (int i : keyIndices) idx.append(i);
+    QJsonObject c;
+    c.insert(QStringLiteral("actuationMm"), cfg.actuationMm);
+    c.insert(QStringLiteral("rapidTrigger"), cfg.rapidTrigger);
+    c.insert(QStringLiteral("rtPressMm"), cfg.rtPressMm);
+    c.insert(QStringLiteral("rtReleaseMm"), cfg.rtReleaseMm);
+    c.insert(QStringLiteral("deadzoneTopMm"), cfg.deadzoneTopMm);
+    c.insert(QStringLiteral("deadzoneBottomMm"), cfg.deadzoneBottomMm);
+    c.insert(QStringLiteral("deadzoneEnabled"), cfg.deadzoneEnabled);
+    QJsonObject params;
+    params.insert(QStringLiteral("keyIndices"), idx);
+    params.insert(QStringLiteral("cfg"), c);
+    call(QStringLiteral("apply_actuation"), params, 6000);
+}
+
+std::vector<double> ProcessBackend::pollLiveTravel() {
+    std::lock_guard<std::mutex> lk(rpcMu_);
+    if (!ensureRunning()) return {};
+    const QJsonArray arr = call(QStringLiteral("poll_live_travel"), {}, 1500).toObject().value(QStringLiteral("travel")).toArray();
+    std::vector<double> out;
+    out.reserve(size_t(arr.size()));
+    for (const QJsonValue &v : arr) out.push_back(v.toDouble(0.0));
+    return out;
+}
+
+void ProcessBackend::stopLiveTravel() {
+    std::lock_guard<std::mutex> lk(rpcMu_);
+    if (pid_ <= 0) return;
+    try { call(QStringLiteral("stop_live_travel"), {}, 1000); } catch (...) {}
+}
+
+std::vector<SocdPair> ProcessBackend::readSocdPairs() {
+    std::lock_guard<std::mutex> lk(rpcMu_);
+    if (!ensureRunning()) return {};
+    const QJsonArray arr = call(QStringLiteral("read_socd")).toObject().value(QStringLiteral("pairs")).toArray();
+    std::vector<SocdPair> out;
+    for (const QJsonValue &v : arr) {
+        const QJsonObject o = v.toObject();
+        out.push_back({o.value(QStringLiteral("keyA")).toInt(-1),
+                       o.value(QStringLiteral("keyB")).toInt(-1),
+                       o.value(QStringLiteral("mode")).toInt(1)});
+    }
+    return out;
+}
+
+void ProcessBackend::setSocdPair(int keyA, int keyB, int mode) {
+    std::lock_guard<std::mutex> lk(rpcMu_);
+    if (!ensureRunning()) throw DeviceError("Driver not running");
+    QJsonObject params;
+    params.insert(QStringLiteral("keyA"), keyA);
+    params.insert(QStringLiteral("keyB"), keyB);
+    params.insert(QStringLiteral("mode"), mode);
+    call(QStringLiteral("set_socd"), params);
+}
+
+void ProcessBackend::removeSocdKey(int keyIndex) {
+    std::lock_guard<std::mutex> lk(rpcMu_);
+    if (!ensureRunning()) throw DeviceError("Driver not running");
+    QJsonObject params;
+    params.insert(QStringLiteral("keyIndex"), keyIndex);
+    call(QStringLiteral("remove_socd"), params);
+}
+
+int ProcessBackend::readPollingRate() {
+    std::lock_guard<std::mutex> lk(rpcMu_);
+    if (!ensureRunning()) return 1000;
+    return call(QStringLiteral("read_device_settings")).toObject().value(QStringLiteral("pollingRate")).toInt(1000);
+}
+
+void ProcessBackend::setPollingRate(int hz) {
+    std::lock_guard<std::mutex> lk(rpcMu_);
+    if (!ensureRunning()) throw DeviceError("Driver not running");
+    QJsonObject params;
+    params.insert(QStringLiteral("hz"), hz);
+    call(QStringLiteral("set_polling_rate"), params);
+}
+
+int ProcessBackend::readActiveProfile() {
+    std::lock_guard<std::mutex> lk(rpcMu_);
+    if (!ensureRunning()) return 0;
+    return call(QStringLiteral("read_device_settings")).toObject().value(QStringLiteral("activeProfile")).toInt(0);
+}
+
+void ProcessBackend::setActiveProfile(int slot) {
+    std::lock_guard<std::mutex> lk(rpcMu_);
+    if (!ensureRunning()) throw DeviceError("Driver not running");
+    QJsonObject params;
+    params.insert(QStringLiteral("slot"), slot);
+    call(QStringLiteral("set_active_profile"), params);
+}
+
+bool ProcessBackend::readWinLock() {
+    std::lock_guard<std::mutex> lk(rpcMu_);
+    if (!ensureRunning()) return false;
+    return call(QStringLiteral("read_device_settings")).toObject().value(QStringLiteral("winLock")).toBool(false);
+}
+
+void ProcessBackend::setWinLock(bool locked) {
+    std::lock_guard<std::mutex> lk(rpcMu_);
+    if (!ensureRunning()) throw DeviceError("Driver not running");
+    QJsonObject params;
+    params.insert(QStringLiteral("locked"), locked);
+    call(QStringLiteral("set_win_lock"), params);
+}
+
+bool ProcessBackend::readMacMode() {
+    std::lock_guard<std::mutex> lk(rpcMu_);
+    if (!ensureRunning()) return false;
+    return call(QStringLiteral("read_device_settings")).toObject().value(QStringLiteral("macMode")).toBool(false);
+}
+
+void ProcessBackend::setMacMode(bool isMac) {
+    std::lock_guard<std::mutex> lk(rpcMu_);
+    if (!ensureRunning()) throw DeviceError("Driver not running");
+    QJsonObject params;
+    params.insert(QStringLiteral("isMac"), isMac);
+    call(QStringLiteral("set_mac_mode"), params);
+}
+
+}  // namespace g70

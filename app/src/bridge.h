@@ -19,15 +19,17 @@
 #include <condition_variable>
 #include <deque>
 #include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <thread>
 #include <vector>
 
 #include "art_pack.h"
-#include "backend_bytetech_he.h"
-#include "backend_galaxy70.h"
+#include "backend_process.h"
 #include "backend_via.h"
+#include "definition_fetcher.h"
 #include "keyboard_device.h"
 
 class Bridge;
@@ -136,6 +138,8 @@ public:
     Q_INVOKABLE void closeOfflineDevice();
     Q_INVOKABLE void reloadPresets();
     Q_INVOKABLE void fetchOnlineDefinitions(bool forceRefresh = false);
+    Q_INVOKABLE void approveDriverInstall(const QString &backend);
+    Q_INVOKABLE void dismissDriverInstall(const QString &backend);
     Q_INVOKABLE void openPresetsFolder() const;
 
     // Preset Lab helpers
@@ -288,12 +292,16 @@ signals:
     void presetBuildLog(const QString &line);
     void presetBuildFinished(bool ok, const QString &deviceId, const QString &presetDir, const QString &message);
     void presetsFolderChanged();
+    void driverInstallPrompt(const QString &backend, const QString &boardName,
+                             const QString &deviceId, const QString &sha256, qint64 sizeBytes);
     void actuationChanged();
     void liveTravelChanged();
     void liveTravelActiveChanged();
     void deviceSettingsChanged();
 
 private:
+    g70::KeyboardBackend *probeAnyBackend();
+    QStringList presetsSearchRoots() const;
     void activateBackend(g70::KeyboardBackend *backend, bool offline);
     void clearBackend();
     void loadSettings();
@@ -318,9 +326,11 @@ private:
         double nx, ny;
     };
 
-    std::unique_ptr<g70::Galaxy70Backend> galaxy70_;
-    std::unique_ptr<g70::ByteTechHeBackend> bytetechHe_;
     std::unique_ptr<g70::ViaBackend> via_;
+    std::map<std::string, std::unique_ptr<g70::ProcessBackend>> processBackends_;
+    std::map<std::string, g70::DriverReleaseInfo> pendingDrivers_;
+    std::set<std::string> promptedDrivers_;
+    std::set<std::string> dismissedDrivers_;
     g70::KeyboardBackend *active_ = nullptr;
     bool offlinePreview_ = false;
     bool offlineCustomPreset_ = false;

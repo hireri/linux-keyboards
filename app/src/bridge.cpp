@@ -1,5 +1,6 @@
 #include "bridge.h"
 #include "definition_fetcher.h"
+#include "preset_loader.h"
 
 #include <QClipboard>
 #include <QColor>
@@ -76,11 +77,8 @@ QImage LutProvider::requestImage(const QString &id, QSize *size, const QSize &) 
 
 Bridge::Bridge(QObject *parent)
     : QObject(parent),
-      galaxy70_(std::make_unique<g70::Galaxy70Backend>()),
-      bytetechHe_(std::make_unique<g70::ByteTechHeBackend>()),
       via_(std::make_unique<g70::ViaBackend>()) {
     loadSettings();
-    bytetechHe_->setCustomPresetsDir(customPresetsDir_);
 
     lut_ = QImage(g70::kSlots, 1, QImage::Format_RGBA8888);
     lut_.fill(Qt::black);
@@ -204,7 +202,6 @@ void Bridge::setCustomPresetsDir(const QString &dir) {
     if (customPresetsDir_ == cleaned) return;
     customPresetsDir_ = cleaned;
     QSettings().setValue(QStringLiteral("presets/customDir"), cleaned);
-    bytetechHe_->setCustomPresetsDir(cleaned);
     updatePresetsWatcher();
     emit settingsChanged();
     emit presetsFolderChanged();
@@ -222,7 +219,7 @@ void Bridge::setPresetsRepoUrl(const QString &url) {
 void Bridge::fetchOnlineDefinitions(bool forceRefresh) {
     const QString repoUrl = presetsRepoUrl_;
     submit(QStringLiteral("fetch_online"), [this, repoUrl, forceRefresh]() -> QString {
-        g70::hid::init();
+        hid_init();
         hid_device_info *head = hid_enumerate(0, 0);
         std::set<std::pair<uint16_t, uint16_t>> seen;
         std::set<std::pair<uint16_t, uint16_t>> viaCandidates;
@@ -261,7 +258,6 @@ void Bridge::fetchOnlineDefinitions(bool forceRefresh) {
             }
         }
 
-        bytetechHe_->reloadPresets();
         onMain(this, [this] {
             reloadPresets();
             refresh();
@@ -273,6 +269,41 @@ void Bridge::fetchOnlineDefinitions(bool forceRefresh) {
         return QStringLiteral("Cached %1 VIA definition(s) and %2 preset(s)")
             .arg(fetchedVia).arg(fetchedPresets);
     });
+}
+
+void Bridge::approveDriverInstall(const QString &backend) {
+    const std::string key = backend.trimmed().toLower().toStdString();
+    if (key.empty()) return;
+    const QString repoUrl = presetsRepoUrl_;
+    submit(QStringLiteral("install_driver"), [this, key, repoUrl]() -> QString {
+        g70::DriverReleaseInfo info;
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            auto it = pendingDrivers_.find(key);
+            if (it != pendingDrivers_.end()) info = it->second;
+        }
+        if (!info.valid()) {
+            info = g70::DefinitionFetcher::fetchDriverInfo(QString::fromStdString(key), repoUrl, true);
+        }
+        QString err;
+        const QString installed = g70::DefinitionFetcher::downloadDriverBinary(info, &err);
+        if (installed.isEmpty()) {
+            throw g70::DeviceError(err.isEmpty() ? "Driver download failed" : err.toStdString());
+        }
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            dismissedDrivers_.erase(key);
+            promptedDrivers_.erase(key);
+        }
+        onMain(this, [this] { refresh(); });
+        return QStringLiteral("Installed & verified driver %1").arg(QString::fromStdString(key));
+    });
+}
+
+void Bridge::dismissDriverInstall(const QString &backend) {
+    const std::string key = backend.trimmed().toLower().toStdString();
+    std::lock_guard<std::mutex> lk(mu_);
+    dismissedDrivers_.insert(key);
 }
 
 void Bridge::reloadPresets() {
@@ -322,7 +353,6 @@ void Bridge::activateBackend(g70::KeyboardBackend *backend, bool offline) {
         submit(QStringLiteral("auto_fetch_preset"), [this, devId, repoUrl]() -> QString {
             const QString dir = g70::DefinitionFetcher::fetchRemotePreset(devId, repoUrl, false);
             if (dir.isEmpty()) return {};
-            bytetechHe_->reloadPresets();
             onMain(this, [this, devId] {
                 if (active_ && info_.id == devId) {
                     reloadPresets();
@@ -437,44 +467,49 @@ void Bridge::clearBackend() {
 void Bridge::openOfflineDevice(const QString &backendId) {
     if (backendId == QLatin1String("via")) {
         activateBackend(via_.get(), true);
+        emit transportChanged(QStringLiteral("none"), -1);
     } else if (backendId == QLatin1String("bytetech_he")) {
-        bytetechHe_->activatePresetById("372e_103e");
-        activateBackend(bytetechHe_.get(), true);
+        openOfflinePreset(QStringLiteral("372e_103e"));
     } else {
-        activateBackend(galaxy70_.get(), true);
+        openOfflinePreset(QStringLiteral("05ac_024f"));
     }
-    emit transportChanged(QStringLiteral("none"), -1);
 }
 
 void Bridge::openOfflinePreset(const QString &deviceId) {
     const QString id = deviceId.trimmed().toLower();
-    if (id.isEmpty() || id == QLatin1String("05ac_024f")) {
-        openOfflineDevice(QStringLiteral("galaxy70"));
-        return;
-    }
-    if (bytetechHe_->activatePresetById(id.toStdString())) {
-        activateBackend(bytetechHe_.get(), true);
-        emit transportChanged(QStringLiteral("none"), -1);
+    if (id.isEmpty()) {
+        openOfflineDevice(QStringLiteral("via"));
         return;
     }
 
+    g70::BoardPreset preset;
+    const bool hasPreset = g70::PresetLoader::loadById(id.toStdString(), preset, customPresetsDir_);
     auto pack = g70::ArtPack::resolve(id.toStdString(), false, customPresetsDir_);
-    active_ = galaxy70_.get();
+
+    active_ = via_.get();
     offlinePreview_ = true;
     offlineCustomPreset_ = true;
     info_ = {};
     info_.id = id.toStdString();
-    info_.name = pack.manifestName.isEmpty() ? id.toStdString() : pack.manifestName.toStdString();
+    info_.name = !pack.manifestName.isEmpty() ? pack.manifestName.toStdString()
+               : (hasPreset && !preset.name.empty() ? preset.name : id.toStdString());
     const QStringList parts = id.split(QLatin1Char('_'));
     if (parts.size() == 2) {
         info_.vid = uint16_t(parts[0].toUInt(nullptr, 16));
         info_.pid = uint16_t(parts[1].toUInt(nullptr, 16));
     }
-    info_.backend = "via";
+    info_.backend = (hasPreset && !preset.backend.empty()) ? preset.backend : "via";
     info_.transport = "none";
-    info_.caps.hasPerKeyRgb = true;
-    info_.caps.hasEffects = true;
-    info_.caps.hasKeymap = false;
+    if (hasPreset) {
+        info_.caps = preset.caps;
+        if (!info_.caps.hasPerKeyRgb && !info_.caps.hasEffects && !info_.caps.hasActuation) {
+            info_.caps.hasPerKeyRgb = true;
+            info_.caps.hasEffects = true;
+        }
+    } else {
+        info_.caps.hasPerKeyRgb = true;
+        info_.caps.hasEffects = true;
+    }
     info_.caps.hasReadBack = false;
     info_.caps.hasBattery = false;
     artPack_ = std::move(pack);
@@ -486,26 +521,48 @@ void Bridge::openOfflinePreset(const QString &deviceId) {
     keyColors_.clear();
     offlineLayout_.clear();
 
-    std::vector<int> sortedSlots;
-    sortedSlots.reserve(artPack_.keyRects.size());
-    for (const auto &kv : artPack_.keyRects) sortedSlots.push_back(kv.first);
-    std::sort(sortedSlots.begin(), sortedSlots.end());
+    if (hasPreset && !preset.layout.empty()) {
+        offlineLayout_ = preset.layout;
+        double maxX = 1.0, maxY = 1.0;
+        for (const auto &k : offlineLayout_) {
+            maxX = std::max(maxX, k.x + k.w);
+            maxY = std::max(maxY, k.y + k.h);
+        }
+        for (const auto &k : offlineLayout_) {
+            keySlots_.push_back(k.slot);
+            keyPos_.push_back({k.slot, clamp01((k.x + k.w * 0.5) / maxX), clamp01((k.y + k.h * 0.5) / maxY)});
+            auto it = artPack_.keyRects.find(k.slot);
+            if (it != artPack_.keyRects.end()) keyRects_.push_back(it->second);
+            else keyRects_.push_back({k.x / maxX, k.y / maxY, k.w / maxX, k.h / maxY});
+            keyColors_.push_back({10, 132, 255});
+        }
+    } else {
+        std::vector<int> sortedSlots;
+        sortedSlots.reserve(artPack_.keyRects.size());
+        for (const auto &kv : artPack_.keyRects) sortedSlots.push_back(kv.first);
+        std::sort(sortedSlots.begin(), sortedSlots.end());
 
-    for (int sl : sortedSlots) {
-        const auto &rc = artPack_.keyRects.at(sl);
-        keySlots_.push_back(sl);
-        keyPos_.push_back({sl, clamp01(rc[0] + rc[2] * 0.5), clamp01(rc[1] + rc[3] * 0.5)});
-        keyRects_.push_back(rc);
-        keyColors_.push_back({10, 132, 255});
-        g70::KeySpec ks;
-        ks.label = "K" + std::to_string(sl);
-        ks.slot = sl;
-        ks.x = rc[0] * 16.0;
-        ks.y = rc[1] * 6.0;
-        ks.w = std::max(0.5, rc[2] * 16.0);
-        ks.h = std::max(0.5, rc[3] * 6.0);
-        offlineLayout_.push_back(std::move(ks));
+        for (int sl : sortedSlots) {
+            const auto &rc = artPack_.keyRects.at(sl);
+            keySlots_.push_back(sl);
+            keyPos_.push_back({sl, clamp01(rc[0] + rc[2] * 0.5), clamp01(rc[1] + rc[3] * 0.5)});
+            keyRects_.push_back(rc);
+            keyColors_.push_back({10, 132, 255});
+            g70::KeySpec ks;
+            ks.label = "K" + std::to_string(sl);
+            ks.slot = sl;
+            ks.x = rc[0] * 16.0;
+            ks.y = rc[1] * 6.0;
+            ks.w = std::max(0.5, rc[2] * 16.0);
+            ks.h = std::max(0.5, rc[3] * 6.0);
+            offlineLayout_.push_back(std::move(ks));
+        }
     }
+
+    actuation_.assign(keySlots_.size(), g70::KeyActuation{});
+    liveTravel_.clear();
+    for (size_t i = 0; i < keySlots_.size(); ++i) liveTravel_.append(0.0);
+    socdPairs_.clear();
 
     clearUndoHistory();
     refreshProfileList();
@@ -519,6 +576,9 @@ void Bridge::openOfflinePreset(const QString &deviceId) {
 
     emit deviceChanged();
     emit colorsReset(colors());
+    emit actuationChanged();
+    emit liveTravelChanged();
+    emit deviceSettingsChanged();
     emit transportChanged(QStringLiteral("none"), -1);
 }
 
@@ -751,7 +811,6 @@ bool Bridge::removeLocalPresetOverride(const QString &deviceId) {
     if (!target.exists()) return false;
     const bool ok = target.removeRecursively();
     if (ok) {
-        bytetechHe_->reloadPresets();
         reloadPresets();
         emit presetsFolderChanged();
     }
@@ -1271,7 +1330,7 @@ QVariantList Bridge::deviceSpecs() const {
 
 QVariantList Bridge::detectedHidDevices() const {
     QVariantList out;
-    g70::hid::init();
+    hid_init();
     hid_device_info *head = hid_enumerate(0, 0);
     QSet<QString> seen;
     for (hid_device_info *p = head; p; p = p->next) {
@@ -1492,13 +1551,107 @@ QVariantList Bridge::commonKeycodes() const {
     return out;
 }
 
+QStringList Bridge::presetsSearchRoots() const {
+    QStringList roots;
+    roots << g70::ArtPack::keyboardsDir(customPresetsDir_);
+    const QString appDir = QCoreApplication::applicationDirPath();
+    roots << QDir::cleanPath(appDir + QStringLiteral("/../../../linux-keyboard-presets/keyboards"));
+    roots << QDir::cleanPath(appDir + QStringLiteral("/../../linux-keyboard-presets/keyboards"));
+    roots << g70::DefinitionFetcher::cachedPresetsDir();
+    return roots;
+}
+
+g70::KeyboardBackend *Bridge::probeAnyBackend() {
+    hid_init();
+    hid_device_info *head = hid_enumerate(0, 0);
+    std::set<std::string> pluggedIds;
+    for (hid_device_info *p = head; p; p = p->next) {
+        if (p->vendor_id == 0 && p->product_id == 0) continue;
+        const QString id = QStringLiteral("%1_%2")
+            .arg(p->vendor_id, 4, 16, QLatin1Char('0'))
+            .arg(p->product_id, 4, 16, QLatin1Char('0'))
+            .toLower();
+        pluggedIds.insert(id.toStdString());
+    }
+    if (head) hid_free_enumeration(head);
+
+    // Build a quick lookup map from index.json (cached) for boards without local presets yet
+    struct IndexEntry { std::string backend; QString name; };
+    std::map<std::string, IndexEntry> indexMap;
+    if (!presetsRepoUrl_.isEmpty()) {
+        const QByteArray idxBytes = g70::DefinitionFetcher::fetchRemoteIndex(presetsRepoUrl_, false);
+        const QJsonArray arr = QJsonDocument::fromJson(idxBytes).object().value(QStringLiteral("keyboards")).toArray();
+        for (const QJsonValue &v : arr) {
+            const QJsonObject o = v.toObject();
+            const std::string kid = o.value(QStringLiteral("id")).toString().trimmed().toLower().toStdString();
+            const std::string b = o.value(QStringLiteral("backend")).toString().trimmed().toLower().toStdString();
+            if (!kid.empty() && !b.empty()) {
+                indexMap[kid] = {b, o.value(QStringLiteral("name")).toString(QString::fromStdString(kid))};
+            }
+        }
+    }
+
+    const QStringList roots = presetsSearchRoots();
+    for (const std::string &id : pluggedIds) {
+        std::string backend;
+        QString boardName = QString::fromStdString(id);
+        QString presetDir;
+
+        g70::BoardPreset preset;
+        if (g70::PresetLoader::loadById(id, preset, customPresetsDir_)) {
+            backend = preset.backend;
+            if (!preset.name.empty()) boardName = QString::fromStdString(preset.name);
+            presetDir = preset.presetDir;
+        } else if (auto it = indexMap.find(id); it != indexMap.end()) {
+            backend = it->second.backend;
+            boardName = it->second.name;
+        }
+
+        if (backend.empty() || backend == "via") continue;
+
+        // If the external driver binary is available locally, run/probe it
+        if (!g70::ProcessBackend::findDriverBinary(backend).isEmpty()) {
+            auto &slot = processBackends_[backend];
+            if (!slot) slot = std::make_unique<g70::ProcessBackend>(backend);
+            slot->setPresetsContext(presetDir, roots);
+            if (slot->probe()) return slot.get();
+            continue;
+        }
+
+        // Otherwise, prompt the user once to download & verify the driver from linux-keyboard-presets
+        bool shouldPrompt = false;
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            if (!dismissedDrivers_.count(backend) && !promptedDrivers_.count(backend)) {
+                promptedDrivers_.insert(backend);
+                shouldPrompt = true;
+            }
+        }
+        if (shouldPrompt && !presetsRepoUrl_.isEmpty()) {
+            const auto drvInfo = g70::DefinitionFetcher::fetchDriverInfo(
+                QString::fromStdString(backend), presetsRepoUrl_, false);
+            if (drvInfo.valid()) {
+                {
+                    std::lock_guard<std::mutex> lk(mu_);
+                    pendingDrivers_[backend] = drvInfo;
+                }
+                const QString qBackend = QString::fromStdString(backend);
+                const QString qId = QString::fromStdString(id);
+                onMain(this, [this, qBackend, boardName, qId, drvInfo] {
+                    emit driverInstallPrompt(qBackend, boardName, qId, drvInfo.sha256, drvInfo.size);
+                });
+            }
+        }
+    }
+
+    if (via_->probe()) return via_.get();
+    return nullptr;
+}
+
 // --------------------------------------------------------------------------- commands
 void Bridge::refresh() {
     submit(QStringLiteral("probe"), [this]() -> QString {
-        g70::KeyboardBackend *chosen = nullptr;
-        if (galaxy70_->probe()) chosen = galaxy70_.get();
-        else if (bytetechHe_->probe()) chosen = bytetechHe_.get();
-        else if (via_->probe()) chosen = via_.get();
+        g70::KeyboardBackend *chosen = probeAnyBackend();
 
         if (!chosen) {
             onMain(this, [this] {
@@ -2167,10 +2320,7 @@ void Bridge::workerLoop() {
 
 void Bridge::housekeeping() {
     using namespace std::chrono;
-    g70::KeyboardBackend *found = nullptr;
-    if (galaxy70_->probe()) found = galaxy70_.get();
-    else if (bytetechHe_->probe()) found = bytetechHe_.get();
-    else if (via_->probe()) found = via_.get();
+    g70::KeyboardBackend *found = probeAnyBackend();
 
     const g70::DeviceInfo inf = found ? found->info() : g70::DeviceInfo{};
     const std::string curTransport = found ? inf.transport : "none";

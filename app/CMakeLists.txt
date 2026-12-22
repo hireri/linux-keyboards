@@ -24,12 +24,10 @@ endif()
 set(BACKEND_SOURCES
     src/bridge.h src/bridge.cpp
     src/theme_manager.h src/theme_manager.cpp
-    src/driver.h src/driver.cpp
     src/keyboard_device.h
     src/preset_loader.h src/preset_loader.cpp
     src/definition_fetcher.h src/definition_fetcher.cpp
-    src/backend_galaxy70.h src/backend_galaxy70.cpp
-    src/backend_bytetech_he.h src/backend_bytetech_he.cpp
+    src/backend_process.h src/backend_process.cpp
     src/backend_via.h src/backend_via.cpp
     src/art_pack.h src/art_pack.cpp
 )
@@ -38,7 +36,6 @@ set(CORE_SOURCES src/main.cpp ${BACKEND_SOURCES})
 # files that go into the binary: QML, data, art textures
 set(APP_QML qml/Main.qml qml/ArtKeyboard.qml qml/GenericKeyboard.qml qml/PresetLabDialog.qml)
 set(APP_DATA
-    resources/galaxy70_perkey_backup.json
     resources/icons/org.linuxkeyboards.LinuxKeyboards.svg
     resources/build_art.py
     resources/themes/win9x.json

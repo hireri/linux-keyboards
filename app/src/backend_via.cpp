@@ -119,7 +119,7 @@ std::vector<uint8_t> ViaBackend::sendCommand(const std::vector<uint8_t> &payload
 }
 
 bool ViaBackend::probe() {
-    hid::init();
+    hid_init();
     hid_device_info *head = hid_enumerate(0, 0);
     std::string foundPath, foundName;
     uint16_t foundVid = 0, foundPid = 0;
