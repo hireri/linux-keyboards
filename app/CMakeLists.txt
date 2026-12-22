@@ -24,6 +24,10 @@ endif()
 set(BACKEND_SOURCES
     src/bridge.h src/bridge.cpp
     src/theme_manager.h src/theme_manager.cpp
+    src/system_palette.h src/system_palette.cpp
+    src/hid_lock.h src/hid_lock.cpp
+    src/device_discovery.h src/device_discovery.cpp
+    src/cli.h src/cli.cpp
     src/keyboard_device.h
     src/preset_loader.h src/preset_loader.cpp
     src/definition_fetcher.h src/definition_fetcher.cpp

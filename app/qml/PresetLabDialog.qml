@@ -149,6 +149,7 @@ Dialog {
         nbLedIndex = 0; nbKeycapIndex = 0; nbPlateIndex = 0; nbCaseIndex = 0;
         nbExtra = "none"; nbCustomLighting = false;
         pathBase = ""; pathIdmap = ""; pathGlow = ""; pathNormal = "";
+        activeLayerTarget = ""; specsExpanded = false;
         buildOk = false; buildLog = ""; builtDeviceId = ""; builtPresetDir = "";
         if (bridge.hasDevice && !bridge.isOfflinePreview) prefillFromActiveDevice();
         stepIndex = 1;
@@ -203,12 +204,12 @@ Dialog {
         toastRequested("Filled from " + bridge.deviceName, false);
     }
 
-    function applyViaJson(path) {
+    function applyViaJson(path, silent) {
         viaJsonPath = path;
         const info = bridge.parseViaJson(path);
         if (!info || !info.valid) {
             toastRequested("Could not parse via.json", true);
-            return;
+            return false;
         }
         backendKind = "via";
         if (info.name) kbName = info.name;
@@ -219,17 +220,24 @@ Dialog {
         if (info.hasEncoder && (nbExtra === "none" || nbExtra.trim().length === 0)) {
             nbExtra = "rotary knob (unlit)";
         }
-        toastRequested("Imported via.json" + (info.name ? (" (" + info.name + ")") : ""), false);
+        if (!silent) {
+            toastRequested("Imported via.json" + (info.name ? (" (" + info.name + ")") : ""), false);
+        }
+        return true;
     }
 
     function applyScannedFolder(folderUrl) {
         const found = bridge.scanSourceFolder(folderUrl);
         let count = 0;
+        let viaFailed = false;
         if (found.base) { pathBase = found.base; count++; }
         if (found.idmap) { pathIdmap = found.idmap; count++; }
         if (found.glow) { pathGlow = found.glow; count++; }
         if (found.normal) { pathNormal = found.normal; count++; }
-        if (found.viaJson) { applyViaJson(found.viaJson); count++; }
+        if (found.viaJson) {
+            if (applyViaJson(found.viaJson, true)) count++;
+            else viaFailed = true;
+        }
         if (found.manifest) {
             const manifest = found.manifest;
             if (manifest.name && !kbName) kbName = manifest.name;
@@ -238,7 +246,12 @@ Dialog {
             if (manifest.backend) backendKind = manifest.backend;
             if (manifest.rows) keyRows = manifest.rows;
         }
-        toastRequested(count > 0 ? ("Auto-filled " + count + " file(s) from folder") : "No matching PNG layers found in that folder", count === 0);
+        if (viaFailed && count === 0) return;
+        if (viaFailed) {
+            toastRequested("Auto-filled " + count + " file(s) (could not parse via.json)", true);
+        } else {
+            toastRequested(count > 0 ? ("Auto-filled " + count + " file(s) from folder") : "No matching PNG layers found in that folder", count === 0);
+        }
     }
 
     function buildSpecBlock() {
@@ -569,23 +582,6 @@ Dialog {
                                     font.pixelSize: 12
                                     color: lab.colMuted
                                     text: "Download presets for plugged-in keyboards from linux-keyboard-presets, or create a custom art pack."
-                                }
-                                Row {
-                                    Layout.alignment: Qt.AlignHCenter
-                                    Layout.topMargin: 6
-                                    spacing: 8
-                                    Button {
-                                        highlighted: true
-                                        icon.name: "list-add"
-                                        text: "New preset"
-                                        onClicked: lab.resetForNewPreset()
-                                    }
-                                    Button {
-                                        icon.name: "download"
-                                        enabled: !bridge.busy
-                                        text: "Fetch online"
-                                        onClicked: bridge.fetchOnlineDefinitions(true)
-                                    }
                                 }
                             }
                         }

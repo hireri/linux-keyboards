@@ -1,5 +1,6 @@
 #include "bridge.h"
 #include "definition_fetcher.h"
+#include "hid_lock.h"
 #include "preset_loader.h"
 
 #include <QClipboard>
@@ -167,8 +168,20 @@ Bridge::Bridge(QObject *parent)
     connect(&presetsWatcher_, &QFileSystemWatcher::directoryChanged, this, [this] {
         emit presetsFolderChanged();
     });
+    themeSyncDebounce_.setSingleShot(true);
+    themeSyncDebounce_.setInterval(450);
+    connect(&themeSyncDebounce_, &QTimer::timeout, this, &Bridge::onSystemThemeFilesChanged);
+    connect(&themeSyncWatcher_, &QFileSystemWatcher::fileChanged, this, [this] { themeSyncDebounce_.start(); });
+    connect(&themeSyncWatcher_, &QFileSystemWatcher::directoryChanged, this, [this] { themeSyncDebounce_.start(); });
+
+    lastExternalStateTs_ = QDateTime::currentMSecsSinceEpoch();
+    externalStateTimer_.setInterval(150);
+    connect(&externalStateTimer_, &QTimer::timeout, this, &Bridge::pollExternalLightingState);
+    externalStateTimer_.start();
+
     migrateLegacyCachedPresets();
     updatePresetsWatcher();
+    updateThemeSyncWatcher();
 
     thread_ = std::thread(&Bridge::workerLoop, this);
 }
@@ -254,6 +267,8 @@ void Bridge::loadSettings() {
     const QString envRepoUrl = qEnvironmentVariable("LINUX_KEYBOARDS_PRESETS_URL").trimmed();
     presetsRepoUrl_ = s.value(QStringLiteral("presets/repoUrl"),
                               envRepoUrl.isEmpty() ? defaultRepoUrl : envRepoUrl).toString().trimmed();
+    themeSync_ = g70::ThemeSyncConfig::load();
+    systemPalette_ = g70::resolveSystemPalette();
 }
 
 void Bridge::updatePresetsWatcher() {
@@ -307,6 +322,149 @@ void Bridge::setBatteryPollSeconds(int secs) {
     batteryPollSeconds_.store(secs);
     QSettings().setValue(QStringLiteral("general/batteryPollSeconds"), secs);
     emit settingsChanged();
+}
+
+void Bridge::updateThemeSyncWatcher() {
+    const QStringList oldFiles = themeSyncWatcher_.files();
+    if (!oldFiles.isEmpty()) themeSyncWatcher_.removePaths(oldFiles);
+    const QStringList oldDirs = themeSyncWatcher_.directories();
+    if (!oldDirs.isEmpty()) themeSyncWatcher_.removePaths(oldDirs);
+
+    QSet<QString> dirs;
+    for (const QString &filePath : systemPalette_.watchedFiles) {
+        const QFileInfo fi(filePath);
+        if (fi.exists()) themeSyncWatcher_.addPath(filePath);
+        const QString parentDir = fi.absolutePath();
+        if (QFileInfo::exists(parentDir)) dirs.insert(parentDir);
+    }
+    for (const QString &dir : dirs) {
+        themeSyncWatcher_.addPath(dir);
+    }
+}
+
+void Bridge::pollExternalLightingState() {
+    if (!active_ || offlinePreview_) return;
+    const QString path = g70::externalLightingStatePath();
+    const QFileInfo fi(path);
+    if (!fi.exists()) return;
+    if (fi.lastModified().toMSecsSinceEpoch() <= lastExternalStateTs_) return;
+
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) return;
+    const QJsonDocument doc = QJsonDocument::fromJson(file.readAll());
+    if (!doc.isObject()) return;
+    const QJsonObject obj = doc.object();
+    const qint64 ts = obj.value(QStringLiteral("timestamp")).toVariant().toLongLong();
+    if (ts <= lastExternalStateTs_) return;
+    lastExternalStateTs_ = ts;
+
+    const QString devId = obj.value(QStringLiteral("deviceId")).toString();
+    if (!devId.isEmpty() && devId != QString::fromStdString(info_.id)) return;
+
+    const QString mode = obj.value(QStringLiteral("mode")).toString();
+    QVariantMap uiState;
+    uiState[QStringLiteral("mode")] = mode;
+    if (obj.contains(QStringLiteral("brightness"))) {
+        uiState[QStringLiteral("brightness")] = obj.value(QStringLiteral("brightness")).toInt();
+    }
+
+    if (mode == QLatin1String("perkey")) {
+        const QJsonArray arr = obj.value(QStringLiteral("colors")).toArray();
+        if (size_t(arr.size()) == keyColors_.size()) {
+            snapshotPrev();
+            for (int i = 0; i < arr.size(); ++i) {
+                g70::Rgb rgb{0, 0, 0};
+                if (fromHex(arr[i].toString(), rgb)) {
+                    keyColors_[size_t(i)] = rgb;
+                }
+            }
+            rebuildLut();
+            emit colorsReset(colors());
+        }
+        emit externalUiStateChanged(uiState);
+    } else if (mode == QLatin1String("effects")) {
+        if (obj.contains(QStringLiteral("effectId"))) {
+            uiState[QStringLiteral("effectId")] = obj.value(QStringLiteral("effectId")).toInt();
+        }
+        if (obj.contains(QStringLiteral("effectColor"))) {
+            uiState[QStringLiteral("effectColor")] = obj.value(QStringLiteral("effectColor")).toString();
+        }
+        if (obj.contains(QStringLiteral("speed"))) {
+            uiState[QStringLiteral("speed")] = obj.value(QStringLiteral("speed")).toInt();
+        }
+        if (obj.contains(QStringLiteral("direction"))) {
+            uiState[QStringLiteral("direction")] = obj.value(QStringLiteral("direction")).toInt();
+        }
+        if (obj.contains(QStringLiteral("colorful"))) {
+            uiState[QStringLiteral("colorful")] = obj.value(QStringLiteral("colorful")).toBool();
+        }
+        emit externalUiStateChanged(uiState);
+    }
+}
+
+void Bridge::onSystemThemeFilesChanged() {
+    const QString prevAccent = systemPalette_.accent.name();
+    const QString prevSecondary = g70::toHexString(g70::deriveSecondaryColor(systemPalette_));
+    const QString prevSource = systemPalette_.source;
+    const g70::SystemPalette next = g70::resolveSystemPalette();
+
+    // Ignore transient fallback to "default" while a theme generator is mid-write.
+    if (!prevSource.isEmpty() && prevSource != QLatin1String("default")
+        && next.source == QLatin1String("default")) {
+        updateThemeSyncWatcher();
+        return;
+    }
+
+    systemPalette_ = next;
+    updateThemeSyncWatcher();
+
+    const QString nextSecondary = g70::toHexString(g70::deriveSecondaryColor(systemPalette_));
+    const bool changed = (systemPalette_.accent.name() != prevAccent
+                          || nextSecondary != prevSecondary
+                          || systemPalette_.source != prevSource);
+    if (changed) {
+        emit systemPaletteChanged();
+        if (themeSync_.enabled && active_ && !offlinePreview_) {
+            syncWithSystemTheme();
+        }
+    }
+}
+
+void Bridge::setThemeSyncEnabled(bool v) {
+    if (themeSync_.enabled == v) return;
+    themeSync_.enabled = v;
+    themeSync_.save();
+    emit settingsChanged();
+    if (v && active_ && !offlinePreview_) {
+        syncWithSystemTheme();
+    }
+}
+
+void Bridge::setThemeSyncStyle(const QString &style) {
+    const QString normalized = style.trimmed().toLower();
+    if (normalized != QLatin1String("solid")
+        && normalized != QLatin1String("two-tone")
+        && normalized != QLatin1String("effect")) {
+        return;
+    }
+    if (themeSync_.style == normalized) return;
+    themeSync_.style = normalized;
+    themeSync_.save();
+    emit settingsChanged();
+    if (themeSync_.enabled && active_ && !offlinePreview_) {
+        syncWithSystemTheme();
+    }
+}
+
+void Bridge::setThemeSyncBrightness(int b) {
+    b = std::clamp(b, 0, 5);
+    if (themeSync_.brightness == b) return;
+    themeSync_.brightness = b;
+    themeSync_.save();
+    emit settingsChanged();
+    if (themeSync_.enabled && active_ && !offlinePreview_) {
+        syncWithSystemTheme();
+    }
 }
 
 void Bridge::setCustomPresetsDir(const QString &dir) {
@@ -618,6 +776,30 @@ void Bridge::activateBackend(g70::KeyboardBackend *backend, bool offline) {
         if (info_.caps.hasPollingRate || info_.caps.hasSocd || info_.caps.profileCount > 0) {
             readDeviceSettings();
         }
+    }
+    if (!offline && themeSync_.enabled && (info_.caps.hasPerKeyRgb || info_.caps.hasEffects)) {
+        syncWithSystemTheme();
+    } else if (!offline && info_.caps.hasReadBack && info_.caps.hasPerKeyRgb) {
+        auto *dev = active_;
+        submit(QStringLiteral("auto_read_keys"), [this, dev]() -> QString {
+            if (!dev) return {};
+            try {
+                const auto cols = dev->readPerKey();
+                if (cols.empty()) return {};
+                onMain(this, [this, cols] {
+                    if (cols.size() != keyColors_.size()) return;
+                    keyColors_ = cols;
+                    clearUndoHistory();
+                    rebuildLut();
+                    lutPrev_ = lut_;
+                    lightmapPrev_ = lightmap_;
+                    emit colorsReset(colors());
+                });
+            } catch (...) {
+                // Silent fallback to session/default colors if readback is unavailable.
+            }
+            return {};
+        });
     }
 }
 
@@ -1846,6 +2028,11 @@ g70::KeyboardBackend *Bridge::probeAnyBackend() {
             }
         }
 
+        if (backend.empty() && id.rfind("046d_", 0) == 0 &&
+            !g70::ProcessBackend::findDriverBinary("logitech_hidpp").isEmpty()) {
+            backend = "logitech_hidpp";
+        }
+
         if (backend.empty() || backend == "via") continue;
 
         // If the external driver binary is available locally, run/probe it
@@ -2010,6 +2197,46 @@ void Bridge::applyEffect(int effect, const QString &hexColor, int brightness, in
         if (!dev || off) throw g70::DeviceError("Connect keyboard to apply effect");
         dev->applyEffect(effect, rgb, brightness, speed, direction, colorful);
         return QStringLiteral("Effect applied");
+    });
+}
+
+void Bridge::syncWithSystemTheme() {
+    systemPalette_ = g70::resolveSystemPalette();
+    updateThemeSyncWatcher();
+    emit systemPaletteChanged();
+
+    auto *dev = active_;
+    const bool off = offlinePreview_;
+    const g70::ThemeSyncConfig cfg = themeSync_;
+    const g70::SystemPalette pal = systemPalette_;
+
+    submit(QStringLiteral("theme_sync"), [this, dev, off, cfg, pal]() -> QString {
+        if (!dev || off) throw g70::DeviceError("Connect keyboard to sync system theme");
+        std::vector<g70::Rgb> appliedColors;
+        g70::AppliedLightingState appliedState;
+        const QString summary = g70::applyThemeSyncToBackend(*dev, cfg, pal, &appliedColors, &appliedState);
+        onMain(this, [this, appliedColors, appliedState] {
+            if (!appliedColors.empty() && appliedColors.size() == keyColors_.size()) {
+                snapshotPrev();
+                keyColors_ = appliedColors;
+                rebuildLut();
+                emit colorsReset(colors());
+            }
+            if (!appliedState.mode.isEmpty()) {
+                QVariantMap uiState;
+                uiState[QStringLiteral("mode")] = appliedState.mode;
+                uiState[QStringLiteral("brightness")] = appliedState.brightness;
+                if (appliedState.mode == QLatin1String("effects")) {
+                    uiState[QStringLiteral("effectId")] = appliedState.effectId;
+                    uiState[QStringLiteral("effectColor")] = g70::toHexString(appliedState.effectColor);
+                    uiState[QStringLiteral("speed")] = appliedState.speed;
+                    uiState[QStringLiteral("direction")] = appliedState.direction;
+                    uiState[QStringLiteral("colorful")] = appliedState.colorful;
+                }
+                emit externalUiStateChanged(uiState);
+            }
+        });
+        return summary;
     });
 }
 
@@ -2596,7 +2823,24 @@ void Bridge::workerLoop() {
 
 void Bridge::housekeeping() {
     using namespace std::chrono;
+    g70::HidBusLock busLock = g70::HidBusLock::tryLock();
+    if (!busLock) {
+        // Another linux-keyboards process (e.g. CLI sync/color/watch) is talking to the keyboard.
+        // Skip this tick so we never collide on HID reports or falsely drop to the empty state.
+        return;
+    }
+
     g70::KeyboardBackend *found = probeAnyBackend();
+
+    if (!found && lastTransport_ != "none") {
+        // Require 2 consecutive misses before tearing down the active device so a single
+        // transient HID busy/timeout never flashes the UI into the empty state.
+        if (++consecutiveMisses_ < 2) {
+            return;
+        }
+    } else {
+        consecutiveMisses_ = 0;
+    }
 
     const g70::DeviceInfo inf = found ? found->info() : g70::DeviceInfo{};
     const std::string curTransport = found ? inf.transport : "none";

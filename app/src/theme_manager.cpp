@@ -1,4 +1,5 @@
 #include "theme_manager.h"
+#include "system_palette.h"
 
 #include <QApplication>
 #include <QDesktopServices>
@@ -170,139 +171,6 @@ QString detectUserIconTheme() {
     return {};
 }
 
-// Parse a color value from a KDE .colors / kdeglobals INI file.
-// Handles both "#rrggbb" / "#aarrggbb" and comma-separated "r,g,b[,a]" (which QSettings
-// returns as a QStringList).
-QColor parseIniColor(const QVariant &val, const QColor &fallback = QColor()) {
-    if (!val.isValid()) return fallback;
-    if (val.metaType().id() == QMetaType::QStringList) {
-        const QStringList parts = val.toStringList();
-        if (parts.size() >= 3) {
-            bool ok0 = false, ok1 = false, ok2 = false;
-            const int r = parts[0].trimmed().toInt(&ok0);
-            const int g = parts[1].trimmed().toInt(&ok1);
-            const int b = parts[2].trimmed().toInt(&ok2);
-            if (ok0 && ok1 && ok2) {
-                int a = 255;
-                if (parts.size() >= 4) {
-                    bool ok3 = false;
-                    const int parsedA = parts[3].trimmed().toInt(&ok3);
-                    if (ok3) a = parsedA;
-                }
-                return QColor(std::clamp(r, 0, 255), std::clamp(g, 0, 255),
-                              std::clamp(b, 0, 255), std::clamp(a, 0, 255));
-            }
-        }
-        return fallback;
-    }
-    const QString s = val.toString().trimmed();
-    if (s.isEmpty()) return fallback;
-    if (s.contains(QLatin1Char(','))) {
-        return parseIniColor(QVariant(s.split(QLatin1Char(','))), fallback);
-    }
-    QColor c(s);
-    return c.isValid() ? c : fallback;
-}
-
-// Load a QPalette from a qt6ct native .conf color scheme ([ColorScheme] active_colors=...).
-bool loadQt6ctConfPalette(const QString &path, QPalette &out) {
-    QSettings s(path, QSettings::IniFormat);
-    s.beginGroup(QStringLiteral("ColorScheme"));
-    const QStringList active = s.value(QStringLiteral("active_colors")).toStringList();
-    if (active.size() < 16) return false;
-    const QStringList disabled = s.value(QStringLiteral("disabled_colors")).toStringList();
-    const QStringList inactive = s.value(QStringLiteral("inactive_colors")).toStringList();
-
-    static constexpr QPalette::ColorRole kRoles[] = {
-        QPalette::WindowText, QPalette::Button, QPalette::Light, QPalette::Midlight,
-        QPalette::Dark, QPalette::Mid, QPalette::Text, QPalette::BrightText,
-        QPalette::ButtonText, QPalette::Base, QPalette::Window, QPalette::Shadow,
-        QPalette::Highlight, QPalette::HighlightedText, QPalette::Link, QPalette::LinkVisited,
-        QPalette::AlternateBase, QPalette::NoRole, QPalette::ToolTipBase, QPalette::ToolTipText,
-        QPalette::PlaceholderText,
-    };
-
-    QPalette pal;
-    auto applyGroup = [&](QPalette::ColorGroup grp, const QStringList &list) {
-        const int n = std::min(int(list.size()), int(std::size(kRoles)));
-        for (int i = 0; i < n; ++i) {
-            if (kRoles[i] == QPalette::NoRole) continue;
-            QColor c(list[i].trimmed());
-            if (c.isValid()) pal.setColor(grp, kRoles[i], c);
-        }
-    };
-    applyGroup(QPalette::Active, active);
-    applyGroup(QPalette::Inactive, inactive.size() >= 16 ? inactive : active);
-    applyGroup(QPalette::Disabled, disabled.size() >= 16 ? disabled : active);
-    out = pal;
-    return true;
-}
-
-// Load a QPalette from a KDE .colors file (e.g. Matugen.colors) or ~/.config/kdeglobals.
-bool loadKdeColorsPalette(const QString &path, QPalette &out) {
-    if (!QFileInfo::exists(path)) return false;
-    QSettings s(path, QSettings::IniFormat);
-
-    const QColor winBg = parseIniColor(s.value(QStringLiteral("Colors:Window/BackgroundNormal")));
-    const QColor winFg = parseIniColor(s.value(QStringLiteral("Colors:Window/ForegroundNormal")));
-    if (!winBg.isValid() || !winFg.isValid()) return false;
-
-    const bool dark = luminance(winBg) < 0.45;
-    const QColor viewBg = parseIniColor(s.value(QStringLiteral("Colors:View/BackgroundNormal")),
-                                        dark ? winBg.darker(115) : QColor(Qt::white));
-    const QColor viewAlt = parseIniColor(s.value(QStringLiteral("Colors:View/BackgroundAlternate")),
-                                         mixColors(viewBg, winBg, 0.5));
-    const QColor viewFg = parseIniColor(s.value(QStringLiteral("Colors:View/ForegroundNormal")), winFg);
-    const QColor btnBg = parseIniColor(s.value(QStringLiteral("Colors:Button/BackgroundNormal")),
-                                       mixColors(winBg, viewBg, 0.35));
-    const QColor btnFg = parseIniColor(s.value(QStringLiteral("Colors:Button/ForegroundNormal")), winFg);
-    const QColor selBg = parseIniColor(s.value(QStringLiteral("Colors:Selection/BackgroundNormal")),
-                                       QColor(QStringLiteral("#3daee9")));
-    const QColor selFg = parseIniColor(
-        s.value(QStringLiteral("Colors:Selection/ForegroundNormal")),
-        luminance(selBg) > 0.55 ? QColor(QStringLiteral("#111114")) : QColor(Qt::white));
-    const QColor tipBg = parseIniColor(s.value(QStringLiteral("Colors:Tooltip/BackgroundNormal")), winBg);
-    const QColor tipFg = parseIniColor(s.value(QStringLiteral("Colors:Tooltip/ForegroundNormal")), winFg);
-    const QColor link = parseIniColor(s.value(QStringLiteral("Colors:Window/ForegroundLink")),
-                                      parseIniColor(s.value(QStringLiteral("Colors:View/ForegroundLink")), selBg));
-    const QColor linkVisited = parseIniColor(s.value(QStringLiteral("Colors:Window/ForegroundVisited")),
-                                             link.darker(115));
-    const QColor inactiveFg = parseIniColor(s.value(QStringLiteral("Colors:Window/ForegroundInactive")),
-                                            withAlpha(winFg, 0.55));
-    const QColor disabledFg = withAlpha(inactiveFg, 0.55);
-
-    QPalette pal;
-    pal.setColor(QPalette::Window, winBg);
-    pal.setColor(QPalette::WindowText, winFg);
-    pal.setColor(QPalette::Base, viewBg);
-    pal.setColor(QPalette::AlternateBase, viewAlt);
-    pal.setColor(QPalette::Button, btnBg);
-    pal.setColor(QPalette::ButtonText, btnFg);
-    pal.setColor(QPalette::Text, viewFg);
-    pal.setColor(QPalette::BrightText, dark ? QColor(Qt::white) : QColor(Qt::black));
-    pal.setColor(QPalette::Highlight, selBg);
-    pal.setColor(QPalette::HighlightedText, selFg);
-    pal.setColor(QPalette::ToolTipBase, tipBg);
-    pal.setColor(QPalette::ToolTipText, tipFg);
-    pal.setColor(QPalette::Link, link);
-    pal.setColor(QPalette::LinkVisited, linkVisited);
-    pal.setColor(QPalette::Dark, winBg.darker(150));
-    pal.setColor(QPalette::Mid, winBg.darker(120));
-    pal.setColor(QPalette::Midlight, mixColors(btnBg, winBg.lighter(130), 0.5));
-    pal.setColor(QPalette::Light, winBg.lighter(135));
-    pal.setColor(QPalette::Shadow, winBg.darker(180));
-    pal.setColor(QPalette::PlaceholderText, withAlpha(viewFg, 0.45));
-
-    pal.setColor(QPalette::Disabled, QPalette::WindowText, disabledFg);
-    pal.setColor(QPalette::Disabled, QPalette::Text, disabledFg);
-    pal.setColor(QPalette::Disabled, QPalette::ButtonText, disabledFg);
-    pal.setColor(QPalette::Disabled, QPalette::Highlight, winBg.darker(120));
-    pal.setColor(QPalette::Disabled, QPalette::HighlightedText, disabledFg);
-
-    out = pal;
-    return true;
-}
-
 QString variantJoinedString(const QVariant &v) {
     if (v.metaType().id() == QMetaType::QStringList) {
         return v.toStringList().join(QLatin1Char(','));
@@ -319,36 +187,28 @@ bool parseFontSpec(const QVariant &fontVar, QFont &out) {
     return true;
 }
 
-// Inside an AppImage where host qt6ct/KDE platformtheme plugins cannot be loaded,
-// read the user's plain-text qt6ct.conf / kdeglobals to recover their desktop color
-// palette and font so System (Native) matches their desktop instead of stock light Fusion.
+// Read desktop color palette (via shared system_palette) and font fallback
+// when host qt6ct/KDE platformtheme plugins cannot be loaded (e.g. inside an AppImage).
 bool loadDesktopFallbackAppearance(QPalette &outPal, QFont &outFont, bool &gotFont) {
-    bool gotPal = false;
     gotFont = false;
+
+    const g70::SystemPalette sysPal = g70::resolveSystemPalette();
+    const bool gotPal = sysPal.hasQtPalette;
+    if (gotPal) {
+        outPal = sysPal.qtPalette;
+    }
 
     const QString qt6ctConf = QDir::homePath() + QStringLiteral("/.config/qt6ct/qt6ct.conf");
     if (QFileInfo::exists(qt6ctConf)) {
         QSettings s(qt6ctConf, QSettings::IniFormat);
-        const bool customPal = s.value(QStringLiteral("Appearance/custom_palette"), false).toBool();
-        const QString schemePath = s.value(QStringLiteral("Appearance/color_scheme_path")).toString().trimmed();
-        if (customPal && !schemePath.isEmpty() && QFileInfo::exists(schemePath)) {
-            gotPal = loadKdeColorsPalette(schemePath, outPal)
-                  || loadQt6ctConfPalette(schemePath, outPal);
-        }
-
         // qt6ct stores serialized QFont strings (with commas, so QSettings may split into QStringList)
         gotFont = parseFontSpec(s.value(QStringLiteral("Fonts/general")), outFont);
     }
 
     const QString kdeGlobals = QDir::homePath() + QStringLiteral("/.config/kdeglobals");
-    if (QFileInfo::exists(kdeGlobals)) {
-        if (!gotPal) {
-            gotPal = loadKdeColorsPalette(kdeGlobals, outPal);
-        }
-        if (!gotFont) {
-            QSettings s(kdeGlobals, QSettings::IniFormat);
-            gotFont = parseFontSpec(s.value(QStringLiteral("General/font")), outFont);
-        }
+    if (!gotFont && QFileInfo::exists(kdeGlobals)) {
+        QSettings s(kdeGlobals, QSettings::IniFormat);
+        gotFont = parseFontSpec(s.value(QStringLiteral("General/font")), outFont);
     }
 
     return gotPal;

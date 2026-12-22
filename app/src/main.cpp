@@ -12,9 +12,14 @@
 #include <QUrl>
 
 #include "bridge.h"
+#include "cli.h"
 #include "theme_manager.h"
 
 int main(int argc, char **argv) {
+    if (g70::isCliInvocation(argc, argv)) {
+        return g70::runCli(argc, argv);
+    }
+
     // If qt6ct is configured on the system (e.g. Darkly + Matugen on Hyprland/Sway) and
     // QT_QPA_PLATFORMTHEME wasn't exported into this shell, enable it so Darkly loads.
     // Skip inside AppImage where bundled Qt cannot load host-compiled qt6ct plugins.

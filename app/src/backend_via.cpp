@@ -1,4 +1,5 @@
 #include "backend_via.h"
+#include "hid_lock.h"
 #include "definition_fetcher.h"
 
 #include <QDir>
@@ -168,6 +169,7 @@ DeviceInfo ViaBackend::info() const {
 
 std::vector<uint8_t> ViaBackend::sendCommand(const std::vector<uint8_t> &payload) {
     if (path_.empty()) throw DeviceError("VIA keyboard not connected");
+    HidBusLock busLock;
     hid_device *h = hid_open_path(path_.c_str());
     if (!h) throw DeviceError("Cannot open VIA HID device (check udev permissions)");
 
@@ -189,6 +191,7 @@ std::vector<uint8_t> ViaBackend::sendCommand(const std::vector<uint8_t> &payload
 }
 
 bool ViaBackend::probe() {
+    HidBusLock busLock;
     hid_init();
     hid_device_info *head = hid_enumerate(0, 0);
     std::string foundPath, foundName;

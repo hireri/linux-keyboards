@@ -53,8 +53,16 @@ def load_manifest(preset_dir: Path) -> dict:
     path = preset_dir / "manifest.json"
     if not path.exists():
         return {}
-    with path.open() as manifest_file:
-        return json.load(manifest_file)
+    try:
+        with path.open() as manifest_file:
+            data = json.load(manifest_file)
+    except json.JSONDecodeError as exc:
+        print(f"ERROR: invalid JSON in {path}: {exc}", file=sys.stderr)
+        sys.exit(1)
+    if not isinstance(data, dict):
+        print(f"ERROR: {path} must contain a JSON object", file=sys.stderr)
+        sys.exit(1)
+    return data
 
 
 def save_manifest(preset_dir: Path, manifest: dict) -> None:
@@ -68,7 +76,8 @@ def load_source_layer(source_dir: Path, filename: str, mode: str, size: tuple[in
     path = source_dir / filename
     if not path.exists():
         return None
-    return Image.open(path).convert(mode).resize(size, Image.Resampling.LANCZOS)
+    with Image.open(path) as img:
+        return img.convert(mode).resize(size, Image.Resampling.LANCZOS)
 
 
 def synthesize_normal_map(slotmap: np.ndarray) -> Image.Image:
@@ -171,6 +180,12 @@ def assign_slots(rows: list[list[dict]], label_count: int, use_galaxy70_table: b
     slot_of_label = np.zeros(label_count + 1, dtype=np.uint8)
     rects: dict[int, list[float]] = {}
     next_slot = 1
+    if use_galaxy70_table:
+        expected_rows = [len(r) for r in GALAXY70_SLOTS]
+        actual_rows = [len(r) for r in rows]
+        if actual_rows != expected_rows:
+            print(f"ERROR: Galaxy 70 row counts {actual_rows} do not match expected {expected_rows}", file=sys.stderr)
+            sys.exit(1)
     for row_index, row in enumerate(rows):
         for key_index, component in enumerate(sorted(row, key=lambda entry: entry["cx"])):
             if use_galaxy70_table:
@@ -219,7 +234,8 @@ def main() -> None:
             print(f"[{device_id}] ERROR: missing required file {required_path}", file=sys.stderr)
             sys.exit(1)
 
-    base_raw = Image.open(base_path).convert("RGBA")
+    with Image.open(base_path) as base_img_file:
+        base_raw = base_img_file.convert("RGBA")
     width = int(manifest.get("width", DEFAULT_WIDTH))
     height = int(manifest.get("height", 0))
     if height <= 0:
@@ -228,7 +244,8 @@ def main() -> None:
 
     size = (width, height)
     base = base_raw.resize(size, Image.Resampling.LANCZOS)
-    idmap = Image.open(idmap_path).convert("RGBA").resize(size, Image.Resampling.BILINEAR)
+    with Image.open(idmap_path) as idmap_img_file:
+        idmap = idmap_img_file.convert("RGBA").resize(size, Image.Resampling.BILINEAR)
 
     keys_layer = load_source_layer(source_dir, "keys.png", "RGBA", size)
     glow_layer = load_source_layer(source_dir, "glow.png", "RGBA", size)

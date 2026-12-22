@@ -374,6 +374,9 @@ ApplicationWindow {
         function onKeymapLayerLoaded(layer, labels) {
             if (layer === win.currentLayer) win.keymapLabels = labels;
         }
+        function onExternalUiStateChanged(state) {
+            win.applyUiState(state);
+        }
         function onJobDone(operation, succeeded, message) {
             if (operation === "probe") win.initialProbeDone = true;
             if (operation === "install_driver" && succeeded && driverInstallDialog.opened) {
@@ -1645,6 +1648,7 @@ ApplicationWindow {
                     function onToastTextChanged() { stageReadout.updateCache(); }
                     function onKeyColorsChanged() { stageReadout.updateCache(); }
                     function onSelectedKeyIndexChanged() { stageReadout.updateCache(); }
+                    function onKeymapLabelsChanged() { stageReadout.updateCache(); }
                 }
 
                 anchors.horizontalCenter: parent.horizontalCenter
@@ -1925,6 +1929,95 @@ ApplicationWindow {
                         }
                     }
 
+                    HDivider {}
+
+                    Label {
+                        text: "System Theme Sync"
+                        font.pixelSize: 14
+                        font.bold: true
+                    }
+
+                    CheckBox {
+                        Layout.fillWidth: true
+                        text: "Auto-sync keyboard lighting to desktop theme"
+                        checked: bridge.themeSyncEnabled
+                        onToggled: bridge.themeSyncEnabled = checked
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 12
+                        Label {
+                            text: "Sync style"
+                            Layout.fillWidth: true
+                        }
+                        ComboBox {
+                            id: themeSyncStyleCombo
+                            implicitWidth: 190
+                            model: [
+                                { value: "solid", label: "Solid accent" },
+                                { value: "two-tone", label: "Two-tone (mods + alphas)" },
+                                { value: "effect", label: "Breathing effect" }
+                            ]
+                            textRole: "label"
+                            currentIndex: {
+                                for (let i = 0; i < model.length; ++i) {
+                                    if (model[i].value === bridge.themeSyncStyle) return i;
+                                }
+                                return 0;
+                            }
+                            onActivated: (idx) => bridge.themeSyncStyle = model[idx].value
+                        }
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 12
+                        Label {
+                            text: "Sync brightness"
+                            Layout.fillWidth: true
+                        }
+                        SpinBox {
+                            from: 1; to: 5; stepSize: 1
+                            value: bridge.themeSyncBrightness
+                            onValueModified: bridge.themeSyncBrightness = value
+                        }
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 8
+
+                        Rectangle {
+                            width: 14; height: 14; radius: 4
+                            color: bridge.systemAccentHex
+                            border.color: win.colBorder
+                            border.width: 1
+                        }
+
+                        Label {
+                            Layout.fillWidth: true
+                            font.pixelSize: 12
+                            color: win.colMuted
+                            elide: Text.ElideRight
+                            text: "Detected: " + bridge.systemAccentHex + " (" + bridge.systemPaletteSource + ")"
+                        }
+
+                        Button {
+                            text: "Sync Now"
+                            enabled: bridge.hasDevice && !bridge.isOfflinePreview && !win.busy
+                            onClicked: bridge.syncWithSystemTheme()
+                        }
+                    }
+
+                    Label {
+                        Layout.fillWidth: true
+                        wrapMode: Text.WordWrap
+                        font.pixelSize: 11
+                        color: win.colMuted
+                        text: "Background daemon: run `linux-keyboards watch` (or `linux-keyboards sync` from a wallpaper hook) — shares these exact settings."
+                    }
+
                     Item { Layout.fillHeight: true }
                 }
 
@@ -2087,7 +2180,7 @@ ApplicationWindow {
 
                             Label {
                                 Layout.fillWidth: true
-                                text: "Restart KeyStudio to load native " + theme.currentThemeName + " controls."
+                                text: "Restart Linux Keyboards to load native " + theme.currentThemeName + " controls."
                                 font.pixelSize: 12
                                 wrapMode: Text.WordWrap
                             }

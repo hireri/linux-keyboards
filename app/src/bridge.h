@@ -33,6 +33,7 @@
 #include "backend_via.h"
 #include "definition_fetcher.h"
 #include "keyboard_device.h"
+#include "system_palette.h"
 
 class Bridge;
 
@@ -113,6 +114,13 @@ class Bridge : public QObject {
     Q_PROPERTY(int batteryPollSeconds READ batteryPollSeconds WRITE setBatteryPollSeconds NOTIFY settingsChanged)
     Q_PROPERTY(QString customPresetsDir READ customPresetsDir WRITE setCustomPresetsDir NOTIFY settingsChanged)
     Q_PROPERTY(QString presetsRepoUrl READ presetsRepoUrl WRITE setPresetsRepoUrl NOTIFY settingsChanged)
+
+    // Unified System Theme Sync (shared with `linux-keyboards sync` and `linux-keyboards watch`)
+    Q_PROPERTY(bool themeSyncEnabled READ themeSyncEnabled WRITE setThemeSyncEnabled NOTIFY settingsChanged)
+    Q_PROPERTY(QString themeSyncStyle READ themeSyncStyle WRITE setThemeSyncStyle NOTIFY settingsChanged)
+    Q_PROPERTY(int themeSyncBrightness READ themeSyncBrightness WRITE setThemeSyncBrightness NOTIFY settingsChanged)
+    Q_PROPERTY(QString systemAccentHex READ systemAccentHex NOTIFY systemPaletteChanged)
+    Q_PROPERTY(QString systemPaletteSource READ systemPaletteSource NOTIFY systemPaletteChanged)
 
     // Standard progress & driver-install state
     Q_PROPERTY(bool busy READ busy NOTIFY busyChanged)
@@ -248,6 +256,14 @@ public:
     void setCustomPresetsDir(const QString &dir);
     QString presetsRepoUrl() const { return presetsRepoUrl_; }
     void setPresetsRepoUrl(const QString &url);
+    bool themeSyncEnabled() const { return themeSync_.enabled; }
+    void setThemeSyncEnabled(bool v);
+    QString themeSyncStyle() const { return themeSync_.style; }
+    void setThemeSyncStyle(const QString &style);
+    int themeSyncBrightness() const { return themeSync_.brightness; }
+    void setThemeSyncBrightness(int b);
+    QString systemAccentHex() const { return systemPalette_.accent.name(); }
+    QString systemPaletteSource() const { return systemPalette_.source; }
 
     bool busy() const { return busy_; }
     QString busyMessage() const { return busyMessage_; }
@@ -273,6 +289,7 @@ public slots:
     void applyPerKey(int brightness);
     void applyEffect(int effect, const QString &hexColor, int brightness, int speed,
                      int direction, bool colorful);
+    void syncWithSystemTheme();
     void readKeys();
 
     // VIA dynamic keymap
@@ -319,6 +336,8 @@ signals:
     void profilesChanged();
     void undoChanged();
     void settingsChanged();
+    void systemPaletteChanged();
+    void externalUiStateChanged(const QVariantMap &state);
     void presetBuildLog(const QString &line);
     void presetBuildFinished(bool ok, const QString &deviceId, const QString &presetDir, const QString &message);
     void presetsFolderChanged();
@@ -341,6 +360,9 @@ private:
     void clearBackend();
     void loadSettings();
     void updatePresetsWatcher();
+    void updateThemeSyncWatcher();
+    void onSystemThemeFilesChanged();
+    void pollExternalLightingState();
     QString profilesFilePath() const;
     QString sessionFilePath() const;
     bool readProfilesFile(QJsonObject &out) const;
@@ -405,6 +427,12 @@ private:
     std::atomic<int> batteryPollSeconds_{15};
     QString customPresetsDir_;
     QString presetsRepoUrl_;
+    g70::ThemeSyncConfig themeSync_;
+    g70::SystemPalette systemPalette_;
+    QFileSystemWatcher themeSyncWatcher_;
+    QTimer themeSyncDebounce_;
+    QTimer externalStateTimer_;
+    qint64 lastExternalStateTs_ = 0;
     QFileSystemWatcher presetsWatcher_;
     QProcess *buildProc_ = nullptr;
     QString buildingDeviceId_;
@@ -451,6 +479,7 @@ private:
     std::atomic<bool> cancelDriverDownload_{false};
     std::string lastTransport_ = "none";
     std::string lastDeviceId_;
+    int consecutiveMisses_ = 0;
     int lastBattery_ = -1;
     std::chrono::steady_clock::time_point lastBatteryAt_{};
 };

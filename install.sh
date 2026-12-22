@@ -14,7 +14,14 @@ UNINSTALL=0
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --local) USE_LOCAL=1; shift ;;
-        --tag) TAG="$2"; shift 2 ;;
+        --tag)
+            if [[ $# -lt 2 ]]; then
+                echo "Option --tag requires a value." >&2
+                exit 1
+            fi
+            TAG="$2"
+            shift 2
+            ;;
         --no-udev) INSTALL_UDEV=0; shift ;;
         --uninstall) UNINSTALL=1; shift ;;
         -h|--help)
@@ -54,9 +61,12 @@ refresh_desktop_caches() {
 
 install_desktop_entry() {
     local source_path="$1"
+    local escaped_bin_dir="${BIN_DIR//\\/\\\\}"
+    escaped_bin_dir="${escaped_bin_dir//&/\\&}"
+    escaped_bin_dir="${escaped_bin_dir//|/\\|}"
     install -Dm644 "${source_path}" "${DESKTOP_DEST}"
     # Point desktop entry at ~/.local/bin/linux-keyboards so launchers find it even if PATH omits ~/.local/bin
-    sed -i "s|^Exec=linux-keyboards|Exec=${BIN_DIR}/linux-keyboards|" "${DESKTOP_DEST}"
+    sed -i "s|^Exec=linux-keyboards|Exec=${escaped_bin_dir}/linux-keyboards|" "${DESKTOP_DEST}"
 }
 
 if [[ "${UNINSTALL}" -eq 1 ]]; then
@@ -143,7 +153,13 @@ else
     fi
 
     tar -C "${WORK_DIR}" -xzf "${WORK_DIR}/pkg.tar.gz"
-    PKG_DIR="$(find "${WORK_DIR}" -mindepth 1 -maxdepth 1 -type d | head -n1)"
+    PKG_DIR=""
+    for candidate in "${WORK_DIR}"/*/; do
+        if [[ -d "${candidate}" ]]; then
+            PKG_DIR="${candidate%/}"
+            break
+        fi
+    done
     if [[ -z "${PKG_DIR}" || ! -x "${PKG_DIR}/bin/linux-keyboards" ]]; then
         echo "Downloaded archive did not contain bin/linux-keyboards." >&2
         exit 1

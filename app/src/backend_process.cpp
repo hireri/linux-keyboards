@@ -1,6 +1,7 @@
 #include "backend_process.h"
 
 #include "definition_fetcher.h"
+#include "hid_lock.h"
 
 #include <QCoreApplication>
 #include <QDir>
@@ -370,6 +371,8 @@ QJsonValue ProcessBackend::call(const QString &method, const QJsonObject &params
     if (writeFd_ < 0 || readFd_ < 0) {
         throw DeviceError("Driver process is not running");
     }
+
+    HidBusLock busLock;
 
     const int reqId = nextId_++;
     QJsonObject req;

@@ -1,7 +1,7 @@
 {
   "id": "win9x",
   "name": "Windows 9x",
-  "author": "KeyStudio",
+  "author": "Linux Keyboards",
   "description": "Classic Windows 95/98 silver-grey chrome with 3D bevels and teal desktop stage",
   "order": 10,
   "qstyle": "Windows",
