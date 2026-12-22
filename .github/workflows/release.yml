@@ -116,13 +116,52 @@ jobs:
           export PATH="${TOOLS}:${PATH}"
 
           export QMAKE="$(command -v qmake6 || command -v qmake)"
-          export EXTRA_QT_PLUGINS="tls;iconengines;wayland-decoration-client;wayland-graphics-integration-client;wayland-shell-integration"
+          export EXTRA_QT_PLUGINS="tls;iconengines;platformthemes;wayland-decoration-client;wayland-graphics-integration-client;wayland-shell-integration"
 
+          # Pre-populate Wayland and offscreen platform plugins so linuxdeploy bundles their deps
+          QT_PLUGINS_DIR="$("${QMAKE}" -query QT_INSTALL_PLUGINS)"
+          mkdir -p AppDir/usr/plugins/platforms
+          for p in libqwayland.so libqwayland-generic.so libqwayland-egl.so libqoffscreen.so; do
+            [ -f "${QT_PLUGINS_DIR}/platforms/${p}" ] && cp "${QT_PLUGINS_DIR}/platforms/${p}" AppDir/usr/plugins/platforms/ || true
+          done
+
+          # Stage 1: deploy Qt libraries, QML modules, and plugins into AppDir
           linuxdeploy-x86_64.AppImage \
             --appdir AppDir \
             --desktop-file AppDir/usr/share/applications/org.linuxkeyboards.LinuxKeyboards.desktop \
             --icon-file AppDir/usr/share/icons/hicolor/scalable/apps/org.linuxkeyboards.LinuxKeyboards.svg \
-            --plugin qt \
+            --plugin qt
+
+          # Stage 2: prune genuinely unused Qt bloat (keep Fusion, Basic, Universal,
+          # FluentWinUI3, Material, SVG/PNG imageformats, iconengines, platformthemes,
+          # TLS, Wayland/XCB/offscreen platforms)
+          rm -rf \
+            AppDir/usr/translations \
+            AppDir/usr/plugins/sqldrivers \
+            AppDir/usr/plugins/qmltooling \
+            AppDir/usr/plugins/generic \
+            AppDir/usr/plugins/position \
+            AppDir/usr/plugins/sensors \
+            AppDir/usr/plugins/texttospeech \
+            AppDir/usr/plugins/platforms/libqeglfs.so \
+            AppDir/usr/plugins/platforms/libqlinuxfb.so \
+            AppDir/usr/plugins/platforms/libqminimal.so \
+            AppDir/usr/plugins/platforms/libqminimalegl.so \
+            AppDir/usr/plugins/platforms/libqvkkhrdisplay.so \
+            AppDir/usr/plugins/platforms/libqvnc.so \
+            AppDir/usr/qml/QtQuick/Controls/Imagine \
+            AppDir/usr/qml/QtQuick/Controls/iOS \
+            AppDir/usr/qml/QtQuick/Controls/macOS \
+            AppDir/usr/qml/QtQuick/Controls/Windows \
+            AppDir/usr/lib/libQt6QuickControls2Imagine*.so*
+
+          # Strip debug symbols using the host Ubuntu 24.04 strip (safe for .relr.dyn)
+          strip --strip-unneeded AppDir/usr/bin/linux-keyboards || true
+          find AppDir/usr -type f \( -name '*.so' -o -name '*.so.*' \) -exec strip --strip-unneeded {} + 2>/dev/null || true
+
+          # Stage 3: package the trimmed, stripped AppDir into an xz-compressed AppImage
+          linuxdeploy-x86_64.AppImage \
+            --appdir AppDir \
             --output appimage
 
           # linuxdeploy writes .zsync alongside the AppImage (or in cwd); move into dist/out if needed
@@ -130,6 +169,27 @@ jobs:
             [ -f "$f" ] && mv "$f" dist/out/ || true
           done
           ls -lh dist/out/
+
+      - name: Smoke-test AppImage
+        run: |
+          APPIMG="$(ls dist/out/linux-keyboards-*.AppImage | head -n1)"
+          chmod +x "${APPIMG}"
+          # Verify default system theme launches cleanly even when org.kde.desktop is exported
+          set +e
+          timeout 4 env \
+            APPIMAGE_EXTRACT_AND_RUN=1 \
+            QT_QPA_PLATFORM=offscreen \
+            QT_QUICK_CONTROLS_STYLE=org.kde.desktop \
+            G70_THEME=system \
+            G70_THEME_DEBUG=1 \
+            "${APPIMG}"
+          rc=$?
+          set -e
+          if [ "$rc" -ne 124 ]; then
+            echo "AppImage smoke test failed (exit code $rc; expected 124 from timeout while running)" >&2
+            exit 1
+          fi
+          echo "AppImage smoke test passed."
 
       - name: Generate checksums
         run: |

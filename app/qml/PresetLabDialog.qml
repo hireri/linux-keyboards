@@ -93,6 +93,7 @@ Dialog {
     property string builtPresetDir: ""
     property string buildLog: ""
     property int previewBust: 0
+    property bool exportIncludeSource: false
 
     readonly property string computedId: {
         function norm(s) {
@@ -162,7 +163,7 @@ Dialog {
 
         builtDeviceId = preset.id || "";
         builtPresetDir = preset.dir || "";
-        buildOk = !!preset.baseImage;
+        buildOk = !!(preset.baseImage || preset.dir);
         buildLog = "";
         stepIndex = 1;
         toastRequested("Loaded " + kbName + " for editing", false);
@@ -277,11 +278,22 @@ Dialog {
     function copyPrTemplate() {
         var id = builtDeviceId || computedId || "<vid>_<pid>";
         var name = kbName.trim() || id;
-        var text = "## Add Keyboard Preset: " + name + " (`" + id + "`)\n\n"
-                 + "- **USB ID**: `" + (vendorId || "0x0000") + ":" + (productId || "0x0000") + "`\n"
-                 + "- **Backend**: `" + backendKind + "`\n"
-                 + "- **Files included**: `keyboards/" + id + "/` (`manifest.json`, `art_base.png`, `art_slot.png`, `art_glow.png`, `art_normal.png`, `keyrects.json`" + (viaJsonPath ? ", `via.json`" : "") + ")\n"
-                 + "- [x] Compiled & verified in Linux Keyboards Preset Lab\n";
+        var hasArt = (pathBase.length > 0 && pathIdmap.length > 0) || buildOk;
+        var hasLayout = viaJsonPath.length > 0 || backendKind === "bytetech_he";
+        var text = "## Keyboard Preset Submission\n\n"
+                 + "- Keyboard name: " + name + "\n"
+                 + "- USB VID:PID (`<vid>_<pid>`): `" + id + "`\n"
+                 + "- Backend (`via` | `bytetech_he` | `galaxy70`): `" + backendKind + "`\n"
+                 + "- Art pack (`art_*.png` + `keyrects.json`): " + (hasArt ? "Yes" : "No") + "\n"
+                 + "- Layout (`layout.json` or `via.json`): " + (hasLayout ? "Yes" : "No") + "\n\n"
+                 + "## Checklist\n"
+                 + "- [x] Folder is lowercase `<vid>_<pid>` under `keyboards/`\n"
+                 + "- [x] Entry added to `index.json`\n"
+                 + "- [x] `manifest.json` includes `id`, `name`, `vendorId`, `productId`, `backend`\n"
+                 + "- [x] Tested locally with `./install.sh " + id + "` or Preset Lab preview\n"
+                 + "- [ ] `python3 tools/validate_presets.py` passes\n\n"
+                 + "## Screenshot\n"
+                 + "<!-- Optional: screenshot of the keyboard rendered in Linux Keyboards. -->\n";
         bridge.copyToClipboard(text);
         toastRequested("PR description copied to clipboard", false);
     }
@@ -338,7 +350,7 @@ Dialog {
         id: exportPrDialog
         title: "Choose destination folder (or your linux-keyboard-presets clone)"
         onAccepted: {
-            var out = bridge.exportPresetForPr(lab.builtDeviceId || lab.computedId, selectedFolder.toString());
+            var out = bridge.exportPresetForPr(lab.builtDeviceId || lab.computedId, selectedFolder.toString(), lab.exportIncludeSource);
             if (out.length > 0) {
                 lab.toastRequested("Exported PR bundle to " + out, false);
                 bridge.openPath(out);
@@ -439,6 +451,16 @@ Dialog {
                                 text: "Installed Presets"
                                 font.pixelSize: 15; font.bold: true
                                 Layout.fillWidth: true
+                            }
+                            Button {
+                                icon.name: "download"
+                                text: "Fetch online"
+                                ToolTip.visible: hovered
+                                ToolTip.text: "Download VIA definitions & presets from linux-keyboard-presets for plugged-in keyboards"
+                                onClicked: {
+                                    bridge.fetchOnlineDefinitions(true);
+                                    lab.toastRequested("Checking online presets for plugged-in keyboards…", false);
+                                }
                             }
                             Button {
                                 icon.name: "view-refresh"
@@ -1151,7 +1173,13 @@ Dialog {
                             wrapMode: Text.WordWrap
                             font.pixelSize: 11
                             color: lab.colMuted
-                            text: "Compiling installs a local override in your user presets folder — you can keep it private, or export a clean PR bundle to contribute it to linux-keyboard-presets."
+                            text: "Compiling installs a local override in your user presets folder. To contribute, export directly into your linux-keyboard-presets clone (index.json is updated automatically), copy the PR description, and open a PR."
+                        }
+
+                        CheckBox {
+                            text: "Include source/ layers when exporting PR bundle"
+                            checked: lab.exportIncludeSource
+                            onToggled: lab.exportIncludeSource = checked
                         }
 
                         Flow {
@@ -1163,11 +1191,29 @@ Dialog {
                                 icon.name: "view-preview"
                                 icon.color: "transparent"
                                 enabled: lab.buildOk && lab.builtDeviceId.length > 0
-                                text: "Preview on stage"
+                                text: "1. Preview on stage"
                                 onClicked: {
                                     lab.previewPresetRequested(lab.builtDeviceId);
                                     lab.close();
                                 }
+                            }
+                            Button {
+                                icon.name: "document-export"
+                                icon.color: "transparent"
+                                enabled: lab.buildOk && (lab.builtDeviceId.length > 0 || lab.computedId.length > 0)
+                                text: "2. Export PR bundle…"
+                                onClicked: exportPrDialog.open()
+                            }
+                            Button {
+                                icon.name: "edit-copy"
+                                enabled: lab.computedId.length > 0 || lab.builtDeviceId.length > 0
+                                text: "3. Copy PR description"
+                                onClicked: lab.copyPrTemplate()
+                            }
+                            Button {
+                                icon.name: "internet-web-browser"
+                                text: "4. Open PR on GitHub"
+                                onClicked: bridge.openPath("https://github.com/hireri/linux-keyboard-presets/compare")
                             }
                             Button {
                                 icon.name: "folder-open"
@@ -1175,24 +1221,6 @@ Dialog {
                                 enabled: lab.builtPresetDir.length > 0
                                 text: "Open preset folder"
                                 onClicked: bridge.openPath(lab.builtPresetDir)
-                            }
-                            Button {
-                                icon.name: "document-export"
-                                icon.color: "transparent"
-                                enabled: lab.buildOk
-                                text: "Export clean PR bundle…"
-                                onClicked: exportPrDialog.open()
-                            }
-                            Button {
-                                icon.name: "edit-copy"
-                                enabled: lab.computedId.length > 0
-                                text: "Copy PR description"
-                                onClicked: lab.copyPrTemplate()
-                            }
-                            Button {
-                                icon.name: "internet-web-browser"
-                                text: "Open PR on GitHub"
-                                onClicked: bridge.openPath("https://github.com/hireri/linux-keyboard-presets/pulls")
                             }
                         }
                     }

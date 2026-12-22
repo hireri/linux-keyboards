@@ -12,7 +12,7 @@ This dumps VID:PID, hidraw interfaces, usage pages, and report descriptors.
 
 | Result | What to do |
 |---|---|
-| Matches VIA (`0xFF60:0x0061`, 32-byte reports) or ByteTech HE (`372e:*`, Report ID 9, 64-byte reports) | Open a preset PR in [`linux-keyboard-presets`](../linux-keyboard-presets) with `manifest.json` + `layout.json` (or `via.json`). No C++ changes needed. |
+| Matches VIA (`0xFF60:0x0061`, 32-byte reports) or ByteTech HE (`372e:*`, Report ID 9, 64-byte reports) | Open a preset PR in [`linux-keyboard-presets`](https://github.com/hireri/linux-keyboard-presets) with `manifest.json` + `layout.json` (or `via.json`). No C++ changes needed. |
 | Uses a new protocol you can implement | Open a driver PR in this repo following the steps below. |
 | Unknown protocol that needs reverse engineering | Open a `[Keyboard Support]` issue using the [issue template](.github/ISSUE_TEMPLATE/keyboard-support.yml) with the `tools/probe_hid.sh` output (also linked from the app's **Request keyboard support** button). |
 

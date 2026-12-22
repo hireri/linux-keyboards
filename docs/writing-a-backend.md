@@ -25,7 +25,7 @@ This prints the device's VID:PID, hidraw interfaces, usage pages, and report des
 - If it exposes a VIA Raw HID interface (usage page `0xFF60`, usage `0x0061`, 32-byte reports), it works with `ViaBackend` already.
 - If it uses the ByteTech/Beiying HE protocol (VID `372e:*`, Report ID 9, 64-byte reports), it works with `ByteTechHeBackend` already.
 
-In either case, you do not need to write C++. Add a preset (`manifest.json` plus `layout.json` or `via.json`) in [`linux-keyboard-presets`](../../linux-keyboard-presets).
+In either case, you do not need to write C++. Add a preset (`manifest.json` plus `layout.json` or `via.json`) in [`linux-keyboard-presets`](https://github.com/hireri/linux-keyboard-presets).
 
 If the protocol is unknown and needs reverse engineering, open a `[Keyboard Support]` issue using the [issue template](../.github/ISSUE_TEMPLATE/keyboard-support.yml) and paste the `tools/probe_hid.sh` output (you can also reach it from the in-app **Request keyboard support** button).
 

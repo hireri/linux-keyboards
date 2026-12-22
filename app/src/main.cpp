@@ -17,7 +17,9 @@
 int main(int argc, char **argv) {
     // If qt6ct is configured on the system (e.g. Darkly + Matugen on Hyprland/Sway) and
     // QT_QPA_PLATFORMTHEME wasn't exported into this shell, enable it so Darkly loads.
-    if (qEnvironmentVariableIsEmpty("QT_QPA_PLATFORMTHEME") &&
+    // Skip inside AppImage where bundled Qt cannot load host-compiled qt6ct plugins.
+    if (!qEnvironmentVariableIsSet("APPIMAGE") &&
+        qEnvironmentVariableIsEmpty("QT_QPA_PLATFORMTHEME") &&
         QFileInfo::exists(QDir::homePath() + QStringLiteral("/.config/qt6ct/qt6ct.conf"))) {
         qputenv("QT_QPA_PLATFORMTHEME", "qt6ct");
     }

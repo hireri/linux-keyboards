@@ -225,24 +225,38 @@ void Bridge::fetchOnlineDefinitions(bool forceRefresh) {
         g70::hid::init();
         hid_device_info *head = hid_enumerate(0, 0);
         std::set<std::pair<uint16_t, uint16_t>> seen;
+        std::set<std::pair<uint16_t, uint16_t>> viaCandidates;
         for (hid_device_info *p = head; p; p = p->next) {
             if (p->vendor_id == 0 && p->product_id == 0) continue;
             seen.insert({p->vendor_id, p->product_id});
+            if (p->usage_page == 0xFF60 && p->usage == 0x0061) {
+                viaCandidates.insert({p->vendor_id, p->product_id});
+            }
         }
         if (head) hid_free_enumeration(head);
 
+        // Refresh index.json once upfront so per-device preset lookups make zero 404 requests.
+        if (!repoUrl.isEmpty()) {
+            g70::DefinitionFetcher::fetchRemoteIndex(repoUrl, forceRefresh);
+        }
+
         int fetchedVia = 0;
         int fetchedPresets = 0;
+        for (const auto &vp : viaCandidates) {
+            if (!g70::DefinitionFetcher::fetchViaDefinition(vp.first, vp.second, forceRefresh).isEmpty()) {
+                ++fetchedVia;
+            }
+        }
         for (const auto &vp : seen) {
             const QString id = QStringLiteral("%1_%2")
                 .arg(vp.first, 4, 16, QLatin1Char('0'))
                 .arg(vp.second, 4, 16, QLatin1Char('0'))
                 .toLower();
-            if (!g70::DefinitionFetcher::fetchViaDefinition(vp.first, vp.second, forceRefresh).isEmpty()) {
-                ++fetchedVia;
-            }
             if (!repoUrl.isEmpty() &&
-                !g70::DefinitionFetcher::fetchRemotePreset(id.toStdString(), repoUrl, forceRefresh).isEmpty()) {
+                !g70::DefinitionFetcher::fetchRemotePreset(id.toStdString(), repoUrl, false).isEmpty()) {
+                if (forceRefresh) {
+                    g70::DefinitionFetcher::fetchRemotePreset(id.toStdString(), repoUrl, true);
+                }
                 ++fetchedPresets;
             }
         }
@@ -299,6 +313,24 @@ void Bridge::activateBackend(g70::KeyboardBackend *backend, bool offline) {
     if (offline) info_.transport = "none";
     artPack_ = g70::ArtPack::resolve(info_.id, forceGeneric_, customPresetsDir_);
     ++artVersion_;
+
+    // On-the-fly preset fetch: if a real keyboard connects without a local art pack,
+    // check index.json and download only this keyboard's preset in the background (cached + miss-marked).
+    if (!offline && !info_.id.empty() && !artPack_.valid && !presetsRepoUrl_.isEmpty()) {
+        const std::string devId = info_.id;
+        const QString repoUrl = presetsRepoUrl_;
+        submit(QStringLiteral("auto_fetch_preset"), [this, devId, repoUrl]() -> QString {
+            const QString dir = g70::DefinitionFetcher::fetchRemotePreset(devId, repoUrl, false);
+            if (dir.isEmpty()) return {};
+            bytetechHe_->reloadPresets();
+            onMain(this, [this, devId] {
+                if (active_ && info_.id == devId) {
+                    reloadPresets();
+                }
+            });
+            return QStringLiteral("Downloaded online preset for %1").arg(QString::fromStdString(devId));
+        });
+    }
 
     const auto &L = active_->layout();
     double maxX = 1.0, maxY = 1.0;
@@ -901,17 +933,51 @@ void Bridge::compilePreset(const QVariantMap &spec) {
                 });
     }
 
+    // Inside an AppImage, strip APPDIR entries from LD_LIBRARY_PATH and Qt/Python env
+    // so host python3 + pillow/numpy/scipy don't load incompatible bundled shared libraries.
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    const QString appImageDir = env.value(QStringLiteral("APPDIR"));
+    if (!appImageDir.isEmpty()) {
+        const QString ld = env.value(QStringLiteral("LD_LIBRARY_PATH"));
+        if (!ld.isEmpty()) {
+            QStringList kept;
+            for (const QString &p : ld.split(QLatin1Char(':'), Qt::SkipEmptyParts)) {
+                if (!p.startsWith(appImageDir)) kept << p;
+            }
+            if (kept.isEmpty()) env.remove(QStringLiteral("LD_LIBRARY_PATH"));
+            else env.insert(QStringLiteral("LD_LIBRARY_PATH"), kept.join(QLatin1Char(':')));
+        }
+        env.remove(QStringLiteral("QT_PLUGIN_PATH"));
+        env.remove(QStringLiteral("QML2_IMPORT_PATH"));
+        env.remove(QStringLiteral("QML_IMPORT_PATH"));
+        env.remove(QStringLiteral("PYTHONHOME"));
+        env.remove(QStringLiteral("PYTHONPATH"));
+    }
+    buildProc_->setProcessEnvironment(env);
+
     emit presetBuildLog(QStringLiteral("Running python3 build_art.py %1 …").arg(presetDir));
     buildProc_->start(QStringLiteral("python3"), {scriptPath, presetDir});
 }
 
-QString Bridge::exportPresetForPr(const QString &deviceId, const QString &destFolderUrlOrPath) const {
+QString Bridge::exportPresetForPr(const QString &deviceId,
+                                  const QString &destFolderUrlOrPath,
+                                  bool includeSource) const {
     const QString id = deviceId.trimmed().toLower();
-    const QString srcDir = keyboardsDir() + QLatin1Char('/') + id;
+    QString srcDir = keyboardsDir() + QLatin1Char('/') + id;
+    if (!QFileInfo::exists(srcDir + QStringLiteral("/manifest.json"))) {
+        const QString cached = g70::DefinitionFetcher::cachedPresetsDir() + QLatin1Char('/') + id;
+        if (QFileInfo::exists(cached + QStringLiteral("/manifest.json"))) {
+            srcDir = cached;
+        }
+    }
     const QString destRoot = urlToLocalPath(destFolderUrlOrPath);
-    if (id.isEmpty() || destRoot.isEmpty() || !QDir(srcDir).exists()) return {};
+    if (id.isEmpty() || destRoot.isEmpty() || !QFileInfo::exists(srcDir + QStringLiteral("/manifest.json"))) {
+        return {};
+    }
 
-    const QString targetDir = QDir(destRoot).exists(QStringLiteral("keyboards"))
+    const bool isRepoClone = QDir(destRoot).exists(QStringLiteral("keyboards"))
+                          || QFileInfo::exists(destRoot + QStringLiteral("/index.json"));
+    const QString targetDir = isRepoClone
                             ? (destRoot + QStringLiteral("/keyboards/") + id)
                             : (destRoot + QLatin1Char('/') + id);
     QDir().mkpath(targetDir);
@@ -932,6 +998,68 @@ QString Bridge::exportPresetForPr(const QString &deviceId, const QString &destFo
             copyOverwrite(s, targetDir + QLatin1Char('/') + f);
         }
     }
+
+    if (includeSource) {
+        const QDir srcSub(srcDir + QStringLiteral("/source"));
+        if (srcSub.exists()) {
+            const QString dstSub = targetDir + QStringLiteral("/source");
+            QDir().mkpath(dstSub);
+            for (const QFileInfo &fi : srcSub.entryInfoList(QDir::Files | QDir::NoDotAndDotDot)) {
+                copyOverwrite(fi.absoluteFilePath(), dstSub + QLatin1Char('/') + fi.fileName());
+            }
+        }
+    }
+
+    // If exporting into a linux-keyboard-presets clone, automatically upsert index.json
+    // so tools/validate_presets.py passes out of the box.
+    const QString indexPath = destRoot + QStringLiteral("/index.json");
+    if (QFileInfo::exists(indexPath)) {
+        QFile mf(targetDir + QStringLiteral("/manifest.json"));
+        QFile idxf(indexPath);
+        if (mf.open(QIODevice::ReadOnly) && idxf.open(QIODevice::ReadOnly)) {
+            const QJsonObject mObj = QJsonDocument::fromJson(mf.readAll()).object();
+            QJsonObject idxRoot = QJsonDocument::fromJson(idxf.readAll()).object();
+            idxf.close();
+            if (!mObj.isEmpty() && !idxRoot.isEmpty()) {
+                QJsonObject entry;
+                entry.insert(QStringLiteral("id"), id);
+                entry.insert(QStringLiteral("name"), mObj.value(QStringLiteral("name")).toString(id));
+                entry.insert(QStringLiteral("vendorId"), mObj.value(QStringLiteral("vendorId")).toString());
+                entry.insert(QStringLiteral("productId"), mObj.value(QStringLiteral("productId")).toString());
+                entry.insert(QStringLiteral("backend"), mObj.value(QStringLiteral("backend")).toString(QStringLiteral("via")));
+                entry.insert(QStringLiteral("path"), QStringLiteral("keyboards/") + id);
+                entry.insert(QStringLiteral("hasArtPack"),
+                             QFileInfo::exists(targetDir + QStringLiteral("/art_base.png")) &&
+                             QFileInfo::exists(targetDir + QStringLiteral("/art_slot.png")) &&
+                             QFileInfo::exists(targetDir + QStringLiteral("/art_glow.png")) &&
+                             QFileInfo::exists(targetDir + QStringLiteral("/art_normal.png")) &&
+                             QFileInfo::exists(targetDir + QStringLiteral("/keyrects.json")));
+                entry.insert(QStringLiteral("hasViaJson"),
+                             QFileInfo::exists(targetDir + QStringLiteral("/via.json")));
+                entry.insert(QStringLiteral("hasLayoutJson"),
+                             QFileInfo::exists(targetDir + QStringLiteral("/layout.json")));
+
+                QJsonArray kbs = idxRoot.value(QStringLiteral("keyboards")).toArray();
+                bool replaced = false;
+                for (int i = 0; i < kbs.size(); ++i) {
+                    if (kbs[i].toObject().value(QStringLiteral("id")).toString().toLower() == id) {
+                        kbs[i] = entry;
+                        replaced = true;
+                        break;
+                    }
+                }
+                if (!replaced) kbs.append(entry);
+                idxRoot.insert(QStringLiteral("keyboards"), kbs);
+
+                QFile outIdx(indexPath);
+                if (outIdx.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+                    outIdx.write(QJsonDocument(idxRoot).toJson(QJsonDocument::Indented));
+                    outIdx.close();
+                }
+            }
+        }
+    }
+
     return targetDir;
 }
 

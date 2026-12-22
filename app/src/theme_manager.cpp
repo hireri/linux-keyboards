@@ -9,6 +9,7 @@
 #include <QIcon>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QLibraryInfo>
 #include <QProcess>
 #include <QQuickStyle>
 #include <QSettings>
@@ -111,6 +112,64 @@ QString writeKdeColorScheme(const QString &id, const QString &name, const QPalet
     return {};
 }
 
+// Check whether a QML Qt Quick Controls style (such as org.kde.desktop from
+// qqc2-desktop-style) is actually installed in the active Qt QML import paths.
+// Inside an AppImage or on non-KDE distros, org.kde.desktop is usually absent;
+// forcing QT_QUICK_CONTROLS_STYLE=org.kde.desktop in that case prevents QML
+// from loading at all.
+bool isQqcStyleAvailable(const QString &styleName) {
+    if (styleName.compare(QStringLiteral("org.kde.desktop"), Qt::CaseInsensitive) != 0) {
+        return true;
+    }
+    if (qEnvironmentVariableIsSet("APPIMAGE")) {
+        // Only allow org.kde.desktop inside an AppImage if it is actually bundled inside APPDIR
+        const QString appDir = qEnvironmentVariable("APPDIR");
+        return !appDir.isEmpty() &&
+               QFileInfo::exists(appDir + QStringLiteral("/usr/qml/org/kde/desktop/qmldir"));
+    }
+
+    QStringList qmlRoots;
+    qmlRoots << QLibraryInfo::path(QLibraryInfo::QmlImportsPath);
+    for (const char *envVar : {"QML_IMPORT_PATH", "QML2_IMPORT_PATH"}) {
+        const QString val = qEnvironmentVariable(envVar);
+        if (!val.isEmpty()) {
+            qmlRoots << val.split(QDir::listSeparator(), Qt::SkipEmptyParts);
+        }
+    }
+    for (const QString &root : qmlRoots) {
+        if (QFileInfo::exists(root + QStringLiteral("/org/kde/desktop/qmldir"))) {
+            return true;
+        }
+    }
+    return false;
+}
+
+QString resolveAvailableQqcStyle(const QString &desired) {
+    if (desired.isEmpty() || !isQqcStyleAvailable(desired)) {
+        return QStringLiteral("Fusion");
+    }
+    return desired;
+}
+
+// Read the user's configured FreeDesktop icon theme from qt6ct or KDE config
+// as a fallback when QIcon::themeName() is empty (common inside AppImages where
+// host platformtheme plugins are not loaded).
+QString detectUserIconTheme() {
+    const QString qt6ctConf = QDir::homePath() + QStringLiteral("/.config/qt6ct/qt6ct.conf");
+    if (QFileInfo::exists(qt6ctConf)) {
+        QSettings s(qt6ctConf, QSettings::IniFormat);
+        const QString t = s.value(QStringLiteral("Appearance/icon_theme")).toString().trimmed();
+        if (!t.isEmpty()) return t;
+    }
+    const QString kdeGlobals = QDir::homePath() + QStringLiteral("/.config/kdeglobals");
+    if (QFileInfo::exists(kdeGlobals)) {
+        QSettings s(kdeGlobals, QSettings::IniFormat);
+        const QString t = s.value(QStringLiteral("Icons/Theme")).toString().trimmed();
+        if (!t.isEmpty()) return t;
+    }
+    return {};
+}
+
 }  // namespace
 
 void ThemeManager::prepareStartupStyle(const QString &overrideThemeId) {
@@ -149,9 +208,13 @@ void ThemeManager::prepareStartupStyle(const QString &overrideThemeId) {
         (void)found;
     }
 
-    // For System (Native), respect any externally set QT_QUICK_CONTROLS_STYLE.
-    // For explicit built-in/custom themes, always apply the theme's QQC2 style.
-    if (explicitTheme || qEnvironmentVariableIsEmpty("QT_QUICK_CONTROLS_STYLE")) {
+    desiredQqc = resolveAvailableQqcStyle(desiredQqc);
+
+    // For System (Native), respect any externally set QT_QUICK_CONTROLS_STYLE
+    // only if that style is actually available in the active Qt QML import path
+    // (otherwise an exported org.kde.desktop crashes AppImages / non-KDE setups).
+    const QString envQqc = qEnvironmentVariable("QT_QUICK_CONTROLS_STYLE").trimmed();
+    if (explicitTheme || envQqc.isEmpty() || !isQqcStyleAvailable(envQqc)) {
         qputenv("QT_QUICK_CONTROLS_STYLE", desiredQqc.toUtf8());
     }
     if (desiredQqc.compare(QStringLiteral("org.kde.desktop"), Qt::CaseInsensitive) == 0) {
@@ -193,6 +256,9 @@ ThemeManager::ThemeManager(const QString &overrideThemeId, QObject *parent) : QO
         systemFontFamily_ = app->font().family();
     }
     systemIconTheme_ = QIcon::themeName();
+    if (systemIconTheme_.isEmpty()) {
+        systemIconTheme_ = detectUserIconTheme();
+    }
 
     scanIconThemes();
     scanThemes();
@@ -215,7 +281,12 @@ ThemeManager::ThemeManager(const QString &overrideThemeId, QObject *parent) : QO
 
 void ThemeManager::restartApp() const {
     QSettings().sync();
-    const QString exe = QCoreApplication::applicationFilePath();
+    // Inside an AppImage, applicationFilePath() points into the temporary FUSE mount
+    // (/tmp/.mount_...) which vanishes on exit. Relaunch $APPIMAGE instead.
+    const QString appImage = qEnvironmentVariable("APPIMAGE");
+    const QString exe = (!appImage.isEmpty() && QFileInfo::exists(appImage))
+        ? appImage
+        : QCoreApplication::applicationFilePath();
     QStringList args = QCoreApplication::arguments();
     if (!args.isEmpty()) args.removeFirst();
 
@@ -476,7 +547,28 @@ void ThemeManager::applyEffectiveIconTheme() {
             }
         }
     }
-    if (!systemIconTheme_.isEmpty()) QIcon::setThemeName(systemIconTheme_);
+    if (!systemIconTheme_.isEmpty()) {
+        QIcon::setThemeName(systemIconTheme_);
+        return;
+    }
+
+    // Last-resort fallback (e.g. AppImage with no platformtheme plugin and no qt6ct/kdeglobals):
+    // pick a sensible installed icon theme matching the current light/dark polarity so
+    // QML icon.name lookups still resolve instead of rendering blank.
+    const QStringList preferred = isDark_
+        ? QStringList{QStringLiteral("breeze-dark"), QStringLiteral("Papirus-Dark"),
+                      QStringLiteral("Adwaita"), QStringLiteral("breeze"), QStringLiteral("Papirus")}
+        : QStringList{QStringLiteral("breeze"), QStringLiteral("Papirus-Light"),
+                      QStringLiteral("Papirus"), QStringLiteral("Adwaita"), QStringLiteral("breeze-dark")};
+    for (const QString &cand : preferred) {
+        if (iconThemes_.contains(cand)) {
+            QIcon::setThemeName(cand);
+            return;
+        }
+    }
+    if (!iconThemes_.isEmpty()) {
+        QIcon::setThemeName(iconThemes_.first());
+    }
 }
 
 void ThemeManager::applyTheme(const QString &themeId) {
@@ -498,7 +590,8 @@ void ThemeManager::applyThemeInternal(const ThemeDef &def, bool persist, bool is
         QSettings().setValue(QStringLiteral("appearance/theme"), currentId_);
     }
 
-    const QString desiredQqc = def.qqcStyle.isEmpty() ? QStringLiteral("org.kde.desktop") : def.qqcStyle;
+    const QString desiredQqc = resolveAvailableQqcStyle(
+        def.qqcStyle.isEmpty() ? QStringLiteral("org.kde.desktop") : def.qqcStyle);
     const QString desiredScheme = def.colorScheme.isEmpty() ? QStringLiteral("auto") : def.colorScheme;
 
     if (isStartup) {

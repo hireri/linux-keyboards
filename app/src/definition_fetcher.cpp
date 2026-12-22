@@ -1,9 +1,11 @@
 #include "definition_fetcher.h"
 
+#include <QDateTime>
 #include <QDir>
 #include <QEventLoop>
 #include <QFile>
 #include <QFileInfo>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QNetworkAccessManager>
@@ -123,8 +125,12 @@ QByteArray DefinitionFetcher::fetchRemoteIndex(const QString &repoRawBaseUrl, bo
     if (base.isEmpty()) return {};
     const QString indexPath = cachedPresetsDir() + QStringLiteral("/index.json");
     if (!forceRefresh && QFileInfo::exists(indexPath)) {
-        QFile f(indexPath);
-        if (f.open(QIODevice::ReadOnly)) return f.readAll();
+        const QFileInfo fi(indexPath);
+        const qint64 ageSecs = fi.lastModified().secsTo(QDateTime::currentDateTime());
+        if (ageSecs >= 0 && ageSecs < 6 * 3600) {
+            QFile f(indexPath);
+            if (f.open(QIODevice::ReadOnly)) return f.readAll();
+        }
     }
 
     QString url = base;
@@ -132,7 +138,14 @@ QByteArray DefinitionFetcher::fetchRemoteIndex(const QString &repoRawBaseUrl, bo
     url += QStringLiteral("index.json");
 
     QByteArray body;
-    if (!httpGet(url, body)) return {};
+    if (!httpGet(url, body)) {
+        // Offline fallback: return stale cached index if present
+        if (QFileInfo::exists(indexPath)) {
+            QFile f(indexPath);
+            if (f.open(QIODevice::ReadOnly)) return f.readAll();
+        }
+        return {};
+    }
     if (!QJsonDocument::fromJson(body).isObject()) return {};
     writeAtomically(indexPath, body);
     return body;
@@ -147,29 +160,82 @@ QString DefinitionFetcher::fetchRemotePreset(const std::string &deviceId,
 
     const QString targetDir = cachedPresetsDir() + QLatin1Char('/') + id;
     const QString manifestPath = targetDir + QStringLiteral("/manifest.json");
-    if (!forceRefresh && QFileInfo::exists(manifestPath)) return targetDir;
+    const QString missMarker = cachedPresetsDir() + QLatin1Char('/') + id + QStringLiteral(".miss");
+
+    if (!forceRefresh) {
+        if (QFileInfo::exists(manifestPath)) return targetDir;
+        if (QFileInfo::exists(missMarker)) {
+            const qint64 ageSecs = QFileInfo(missMarker).lastModified().secsTo(QDateTime::currentDateTime());
+            if (ageSecs >= 0 && ageSecs < 6 * 3600) return {};
+        }
+    }
+
+    // Consult index.json first so we avoid 404s for boards not in the repo
+    // and only download the exact files declared for this keyboard.
+    bool hasIndex = false;
+    bool foundInIndex = false;
+    bool wantLayout = true;
+    bool wantVia = true;
+    bool wantArt = true;
+    QString relPath = QStringLiteral("keyboards/") + id;
+
+    const QByteArray indexBytes = fetchRemoteIndex(base, forceRefresh);
+    if (!indexBytes.isEmpty()) {
+        const QJsonObject idxRoot = QJsonDocument::fromJson(indexBytes).object();
+        const QJsonArray keyboards = idxRoot.value(QStringLiteral("keyboards")).toArray();
+        if (!keyboards.isEmpty()) {
+            hasIndex = true;
+            for (const QJsonValue &v : keyboards) {
+                const QJsonObject obj = v.toObject();
+                if (obj.value(QStringLiteral("id")).toString().trimmed().toLower() == id) {
+                    foundInIndex = true;
+                    const QString p = obj.value(QStringLiteral("path")).toString().trimmed();
+                    if (!p.isEmpty()) relPath = p;
+                    if (obj.contains(QStringLiteral("hasLayoutJson")))
+                        wantLayout = obj.value(QStringLiteral("hasLayoutJson")).toBool(false);
+                    if (obj.contains(QStringLiteral("hasViaJson")))
+                        wantVia = obj.value(QStringLiteral("hasViaJson")).toBool(false);
+                    if (obj.contains(QStringLiteral("hasArtPack")))
+                        wantArt = obj.value(QStringLiteral("hasArtPack")).toBool(false);
+                    break;
+                }
+            }
+        }
+    }
+
+    if (hasIndex && !foundInIndex) {
+        writeAtomically(missMarker, QByteArrayLiteral("0"));
+        return {};
+    }
 
     QString urlPrefix = base;
     if (!urlPrefix.endsWith(QLatin1Char('/'))) urlPrefix += QLatin1Char('/');
-    urlPrefix += QStringLiteral("keyboards/") + id + QLatin1Char('/');
+    urlPrefix += relPath;
+    if (!urlPrefix.endsWith(QLatin1Char('/'))) urlPrefix += QLatin1Char('/');
 
     QByteArray manifestBytes;
-    if (!httpGet(urlPrefix + QStringLiteral("manifest.json"), manifestBytes)) return {};
+    if (!httpGet(urlPrefix + QStringLiteral("manifest.json"), manifestBytes)) {
+        writeAtomically(missMarker, QByteArrayLiteral("0"));
+        return {};
+    }
     if (!QJsonDocument::fromJson(manifestBytes).isObject()) return {};
 
     QDir().mkpath(targetDir);
     if (!writeAtomically(manifestPath, manifestBytes)) return {};
+    QFile::remove(missMarker);
 
-    const QStringList optionalFiles = {
-        QStringLiteral("layout.json"),
-        QStringLiteral("via.json"),
-        QStringLiteral("keyrects.json"),
-        QStringLiteral("art_base.png"),
-        QStringLiteral("art_slot.png"),
-        QStringLiteral("art_glow.png"),
-        QStringLiteral("art_normal.png"),
-    };
-    for (const QString &f : optionalFiles) {
+    QStringList filesToFetch;
+    if (wantLayout) filesToFetch << QStringLiteral("layout.json");
+    if (wantVia)    filesToFetch << QStringLiteral("via.json");
+    if (wantArt) {
+        filesToFetch << QStringLiteral("keyrects.json")
+                     << QStringLiteral("art_base.png")
+                     << QStringLiteral("art_slot.png")
+                     << QStringLiteral("art_glow.png")
+                     << QStringLiteral("art_normal.png");
+    }
+
+    for (const QString &f : filesToFetch) {
         QByteArray data;
         if (httpGet(urlPrefix + f, data, 8000)) {
             writeAtomically(targetDir + QLatin1Char('/') + f, data);

@@ -146,7 +146,9 @@ public:
     Q_INVOKABLE QVariantList installedPresets() const;
     Q_INVOKABLE void compilePreset(const QVariantMap &spec);
     Q_INVOKABLE bool removeLocalPresetOverride(const QString &deviceId);
-    Q_INVOKABLE QString exportPresetForPr(const QString &deviceId, const QString &destFolderUrlOrPath) const;
+    Q_INVOKABLE QString exportPresetForPr(const QString &deviceId,
+                                          const QString &destFolderUrlOrPath,
+                                          bool includeSource = false) const;
     Q_INVOKABLE QString urlToLocalPath(const QString &urlOrPath) const;
 
     // Undo / redo
