@@ -7,6 +7,20 @@ set(CMAKE_AUTOMOC ON)
 
 find_package(Qt6 6.4 REQUIRED COMPONENTS Quick QuickControls2 Widgets Gui Qml Svg ShaderTools Network)
 
+# Xcode 26 / macOS 26 SDK removed the deprecated AGL framework still referenced by Qt 6.8's WrapOpenGL
+if(APPLE)
+    foreach(_qt_target WrapOpenGL::WrapOpenGL Qt6::Gui Qt6::OpenGL)
+        if(TARGET ${_qt_target})
+            get_target_property(_libs ${_qt_target} INTERFACE_LINK_LIBRARIES)
+            if(_libs)
+                string(REPLACE "-framework;AGL" "" _libs "${_libs}")
+                list(FILTER _libs EXCLUDE REGEX "^-framework AGL$|^AGL$|^.*/AGL\\.framework$|^$")
+                set_target_properties(${_qt_target} PROPERTIES INTERFACE_LINK_LIBRARIES "${_libs}")
+            endif()
+        endif()
+    endforeach()
+endif()
+
 # Cross-platform HIDAPI discovery (hidapi-hidraw on Linux, standard hidapi on Windows/macOS)
 find_package(hidapi QUIET)
 if(TARGET hidapi::hidapi)
