@@ -35,7 +35,10 @@ Dialog {
         }
     }
 
-    onOpened: profileNameInput.forceActiveFocus()
+    onOpened: {
+        profileNameInput.text = "";
+        profileNameInput.forceActiveFocus();
+    }
     onAccepted: {
         const profileName = profileNameInput.text.trim();
         if (profileName.length > 0) {

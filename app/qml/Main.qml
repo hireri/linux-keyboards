@@ -338,8 +338,46 @@ ApplicationWindow {
     // Global keyboard shortcuts
     Shortcut { sequences: [StandardKey.Undo]; enabled: bridge.hasDevice && win.activeMode === win.modePerKey && bridge.canUndo; onActivated: bridge.undo() }
     Shortcut { sequences: [StandardKey.Redo, "Ctrl+Y"]; enabled: bridge.hasDevice && win.activeMode === win.modePerKey && bridge.canRedo; onActivated: bridge.redo() }
-    Shortcut { sequence: "Ctrl+,"; onActivated: settingsDialog.open() }
-    Shortcut { sequence: "Ctrl+L"; onActivated: presetLabDialog.openLab() }
+    Shortcut { sequence: "Ctrl+,"; onActivated: win.openSettingsDialog() }
+    Shortcut { sequence: "Ctrl+L"; onActivated: win.openPresetLabDialog() }
+
+    Binding { target: bridge; property: "windowActive"; value: win.active }
+    Binding { target: bridge; property: "windowHidden"; value: !win.visible || win.visibility === Window.Minimized }
+
+    function openSettingsDialog() {
+        settingsLoader.active = true;
+        if (settingsLoader.item) settingsLoader.item.open();
+    }
+    function openPresetLabDialog() {
+        presetLabLoader.active = true;
+        if (presetLabLoader.item) presetLabLoader.item.openLab();
+    }
+    function openSpecsDialog() {
+        specsLoader.active = true;
+        if (specsLoader.item) specsLoader.item.openSpecs();
+    }
+    function openSaveProfileDialog() {
+        saveProfileLoader.active = true;
+        if (saveProfileLoader.item) saveProfileLoader.item.open();
+    }
+    function openRequestSupportDialog() {
+        requestSupportLoader.active = true;
+        if (requestSupportLoader.item) requestSupportLoader.item.openDialog();
+    }
+    function openDriverInstallDialog(backend, boardName, deviceId, sha256, sizeBytes, previewImageUrl) {
+        driverInstallLoader.active = true;
+        const dlg = driverInstallLoader.item;
+        if (!dlg) return;
+        dlg.driverBackend = backend;
+        dlg.boardName = boardName;
+        dlg.deviceId = deviceId;
+        dlg.sha256 = sha256;
+        dlg.sizeBytes = sizeBytes;
+        dlg.previewImageUrl = previewImageUrl || "";
+        dlg.installAccepted = false;
+        dlg.shaCopied = false;
+        if (!dlg.opened) dlg.open();
+    }
 
     ListModel { id: effectsModel }
 
@@ -355,7 +393,7 @@ ApplicationWindow {
             }
         }
     }
-    NumberAnimation { id: mixAnim; target: artKb; property: "mixT"; from: 0; to: 1; duration: win.lutMixDurationMs; easing.type: Easing.OutCubic }
+    NumberAnimation { id: mixAnim; target: artKbLoader.item; property: "mixT"; from: 0; to: 1; duration: win.lutMixDurationMs; easing.type: Easing.OutCubic }
 
     Connections {
         target: bridge
@@ -367,7 +405,7 @@ ApplicationWindow {
             win.keyColors = updatedColors;
             win.scheduleSessionSave();
         }
-        function onLutChanged() { if (!artKb.previewMode) mixAnim.restart(); }
+        function onLutChanged() { if (artKbLoader.item && !artKbLoader.item.previewMode) mixAnim.restart(); }
         function onBusyChanged(isBusy) { win.busy = isBusy; }
         function onTransportChanged(kind, batteryLevel) {
             win.transport = kind;
@@ -379,10 +417,13 @@ ApplicationWindow {
         function onExternalUiStateChanged(state) {
             win.applyUiState(state);
         }
+        function onDriverInstallPrompt(backend, boardName, deviceId, sha256, sizeBytes, previewImageUrl) {
+            win.openDriverInstallDialog(backend, boardName, deviceId, sha256, sizeBytes, previewImageUrl);
+        }
         function onJobDone(operation, succeeded, message) {
             if (operation === "probe") win.initialProbeDone = true;
-            if (operation === "install_driver" && succeeded && driverInstallDialog.opened) {
-                driverInstallDialog.close();
+            if (operation === "install_driver" && succeeded && driverInstallLoader.item && driverInstallLoader.item.opened) {
+                driverInstallLoader.item.close();
             }
             if (operation !== "probe" || (!succeeded && bridge.hasDevice)) {
                 if (message && message.length > 0) showToast(message, !succeeded);
@@ -412,7 +453,7 @@ ApplicationWindow {
             icon.name: "configure"
             text: "Settings"
             display: AbstractButton.TextBesideIcon
-            onClicked: settingsDialog.open()
+            onClicked: win.openSettingsDialog()
         }
 
         ColumnLayout {
@@ -522,14 +563,14 @@ ApplicationWindow {
                     icon.color: "transparent"
                     text: "Presets && Lab"
                     display: AbstractButton.TextBesideIcon
-                    onClicked: presetLabDialog.openLab()
+                    onClicked: win.openPresetLabDialog()
                 }
 
                 ToolButton {
                     icon.name: "help-about"
                     text: "Request support"
                     display: AbstractButton.TextBesideIcon
-                    onClicked: requestSupportDialog.openDialog()
+                    onClicked: win.openRequestSupportDialog()
                 }
             }
 
@@ -538,7 +579,9 @@ ApplicationWindow {
                 Layout.fillWidth: true
                 Layout.topMargin: 6
                 implicitHeight: 44
-                readonly property bool showEmptyProgress: win.busy && !driverInstallDialog.opened && !presetLabDialog.opened
+                readonly property bool showEmptyProgress: win.busy
+                    && !(driverInstallLoader.item && driverInstallLoader.item.opened)
+                    && !(presetLabLoader.item && presetLabLoader.item.opened)
 
                 ColumnLayout {
                     anchors.centerIn: parent
@@ -548,7 +591,7 @@ ApplicationWindow {
 
                     ProgressBar {
                         Layout.fillWidth: true
-                        indeterminate: bridge.busyProgress < 0
+                        indeterminate: visible && bridge.busyProgress < 0
                         from: 0
                         to: 1
                         value: bridge.busyProgress >= 0 ? bridge.busyProgress : 0
@@ -620,21 +663,21 @@ ApplicationWindow {
                             icon.color: "transparent"
                             ToolTip.visible: hovered
                             ToolTip.text: "Preset Lab (Ctrl+L)"
-                            onClicked: presetLabDialog.openLab()
+                            onClicked: win.openPresetLabDialog()
                         }
 
                         CompactToolButton {
                             icon.name: "documentinfo"
                             ToolTip.visible: hovered
                             ToolTip.text: "Keyboard specs & info"
-                            onClicked: specsDialog.openSpecs()
+                            onClicked: win.openSpecsDialog()
                         }
 
                         CompactToolButton {
                             icon.name: "configure"
                             ToolTip.visible: hovered
                             ToolTip.text: "Settings (Ctrl+,)"
-                            onClicked: settingsDialog.open()
+                            onClicked: win.openSettingsDialog()
                         }
                     }
 
@@ -755,10 +798,7 @@ ApplicationWindow {
                                 icon.name: "list-add"
                                 ToolTip.visible: hovered
                                 ToolTip.text: "Save as new profile…"
-                                onClicked: {
-                                    profileNameInput.text = "";
-                                    saveProfileDialog.open();
-                                }
+                                onClicked: win.openSaveProfileDialog()
                             }
                             CompactToolButton {
                                 icon.name: "edit-delete"
@@ -1031,60 +1071,69 @@ ApplicationWindow {
                     }
 
                     // ---- Mode: Actuation & Rapid Trigger (Hall-Effect)
-                    ActuationTab {
+                    Loader {
                         anchors.fill: parent
-                        visible: win.activeMode === win.modeActuation
-                        colMuted: win.colMuted
-                        colBorderSoft: win.colBorderSoft
-                        appBusy: win.busy
-                        selectedActKeys: win.selectedActKeys
-                        actPointMm: win.actPointMm
-                        rtEnabled: win.rtEnabled
-                        rtPressMm: win.rtPressMm
-                        rtReleaseMm: win.rtReleaseMm
-                        dzEnabled: win.dzEnabled
-                        dzTopMm: win.dzTopMm
-                        dzBottomMm: win.dzBottomMm
-                        onSelectKeysByLabelsRequested: (labels) => win.selectKeysByLabels(labels)
-                        onClearSelectionRequested: win.selectedActKeys = []
-                        onActPointMmChangedByUser: (mm) => win.actPointMm = mm
-                        onRtEnabledChangedByUser: (en) => win.rtEnabled = en
-                        onRtPressMmChangedByUser: (mm) => win.rtPressMm = mm
-                        onRtReleaseMmChangedByUser: (mm) => win.rtReleaseMm = mm
-                        onDzEnabledChangedByUser: (en) => win.dzEnabled = en
-                        onDzTopMmChangedByUser: (mm) => win.dzTopMm = mm
-                        onDzBottomMmChangedByUser: (mm) => win.dzBottomMm = mm
+                        active: bridge.hasDevice && win.activeMode === win.modeActuation
+                        visible: active
+                        sourceComponent: ActuationTab {
+                            colMuted: win.colMuted
+                            colBorderSoft: win.colBorderSoft
+                            appBusy: win.busy
+                            selectedActKeys: win.selectedActKeys
+                            actPointMm: win.actPointMm
+                            rtEnabled: win.rtEnabled
+                            rtPressMm: win.rtPressMm
+                            rtReleaseMm: win.rtReleaseMm
+                            dzEnabled: win.dzEnabled
+                            dzTopMm: win.dzTopMm
+                            dzBottomMm: win.dzBottomMm
+                            onSelectKeysByLabelsRequested: (labels) => win.selectKeysByLabels(labels)
+                            onClearSelectionRequested: win.selectedActKeys = []
+                            onActPointMmChangedByUser: (mm) => win.actPointMm = mm
+                            onRtEnabledChangedByUser: (en) => win.rtEnabled = en
+                            onRtPressMmChangedByUser: (mm) => win.rtPressMm = mm
+                            onRtReleaseMmChangedByUser: (mm) => win.rtReleaseMm = mm
+                            onDzEnabledChangedByUser: (en) => win.dzEnabled = en
+                            onDzTopMmChangedByUser: (mm) => win.dzTopMm = mm
+                            onDzBottomMmChangedByUser: (mm) => win.dzBottomMm = mm
+                        }
                     }
 
                     // ---- Mode: Device / Performance & SOCD
-                    DeviceTab {
+                    Loader {
                         anchors.fill: parent
-                        visible: win.activeMode === win.modeDevice
-                        colMuted: win.colMuted
-                        colBorderSoft: win.colBorderSoft
-                        keyLabels: win.keyLabels
-                        socdKeyA: win.socdKeyA
-                        socdKeyB: win.socdKeyB
-                        socdMode: win.socdMode
-                        socdModeOptions: win.socdModeOptions
-                        socdModeNames: win.socdModeNames
-                        onSocdKeyAPicked: (k) => win.socdKeyA = k
-                        onSocdKeyBPicked: (k) => win.socdKeyB = k
-                        onSocdModePicked: (m) => win.socdMode = m
-                        onToastRequested: (msg, isErr) => win.showToast(msg, isErr)
+                        active: bridge.hasDevice && win.activeMode === win.modeDevice
+                        visible: active
+                        sourceComponent: DeviceTab {
+                            colMuted: win.colMuted
+                            colBorderSoft: win.colBorderSoft
+                            keyLabels: win.keyLabels
+                            socdKeyA: win.socdKeyA
+                            socdKeyB: win.socdKeyB
+                            socdMode: win.socdMode
+                            socdModeOptions: win.socdModeOptions
+                            socdModeNames: win.socdModeNames
+                            onSocdKeyAPicked: (k) => win.socdKeyA = k
+                            onSocdKeyBPicked: (k) => win.socdKeyB = k
+                            onSocdModePicked: (m) => win.socdMode = m
+                            onToastRequested: (msg, isErr) => win.showToast(msg, isErr)
+                        }
                     }
 
                     // ---- Mode: Keymap (VIA)
-                    KeymapTab {
+                    Loader {
                         anchors.fill: parent
-                        visible: win.activeMode === win.modeKeymap
-                        currentLayer: win.currentLayer
-                        keycodeFilter: win.keycodeFilter
-                        allKeycodes: win.allKeycodes
-                        selectedKeyIndex: win.selectedKeyIndex
-                        appBusy: win.busy
-                        onLayerChangedByUser: (layerIdx) => win.currentLayer = layerIdx
-                        onFilterChangedByUser: (filterText) => win.keycodeFilter = filterText
+                        active: bridge.hasDevice && win.activeMode === win.modeKeymap
+                        visible: active
+                        sourceComponent: KeymapTab {
+                            currentLayer: win.currentLayer
+                            keycodeFilter: win.keycodeFilter
+                            allKeycodes: win.allKeycodes
+                            selectedKeyIndex: win.selectedKeyIndex
+                            appBusy: win.busy
+                            onLayerChangedByUser: (layerIdx) => win.currentLayer = layerIdx
+                            onFilterChangedByUser: (filterText) => win.keycodeFilter = filterText
+                        }
                     }
                 }
 
@@ -1182,73 +1231,80 @@ ApplicationWindow {
                 Rectangle { anchors.top: parent.top; anchors.right: parent.right; anchors.bottom: parent.bottom; anchors.topMargin: 1; anchors.rightMargin: 1; anchors.bottomMargin: 1; width: 1; color: "#dfdfdf" }
             }
 
-            // High-fidelity art-pack renderer (when an art pack is installed)
-            ArtKeyboard {
-                id: artKb
-                visible: bridge.hasArtPack
+            // High-fidelity art-pack renderer (lazy-loaded only when an art pack is active)
+            Loader {
+                id: artKbLoader
+                active: bridge.hasDevice && bridge.hasArtPack
+                visible: active
                 anchors.fill: parent
                 anchors.leftMargin: 36
                 anchors.rightMargin: 36
                 anchors.topMargin: 32
                 anchors.bottomMargin: 48
-                baseSource: bridge.artBaseUrl
-                slotSource: bridge.artSlotUrl
-                glowSource: bridge.artGlowUrl
-                normalSource: bridge.artNormalUrl
-                artW: bridge.artWidth
-                artH: bridge.artHeight
-                artVersion: bridge.artVersion
-                rects: win.keyRects
-                slots: win.keySlots
-                brightness: win.brightness
-                previewMode: win.activeMode === win.modeEffects
-                keymapMode: win.activeMode === win.modeKeymap
-                eyedropperMode: win.eyedropperMode
-                mixT: 1.0
-                lutSource: "image://galaxy70/lut?v=" + bridge.lutVersion
-                lutPrevSource: "image://galaxy70/lutprev?v=" + bridge.lutPrevVersion
-                previewLutSource: "image://galaxy70/preview?v=" + bridge.previewLutVersion
-                lightmapSource: "image://galaxy70/lightmap?v=" + bridge.lutVersion
-                lightmapPrevSource: "image://galaxy70/lightmapprev?v=" + bridge.lutPrevVersion
-                previewLightmapSource: "image://galaxy70/previewlightmap?v=" + bridge.previewLutVersion
-                onStrokeStarted: bridge.beginStroke()
-                onPaintRequested: (index) => win.paint(index)
-                onEraseRequested: (index) => win.erase(index)
-                onEyedropRequested: (index) => win.eyedrop(index)
-                onKeyTriggered: (index) => bridge.triggerPreviewKey(index)
-                onKeySelected: (index) => win.selectedKeyIndex = index
-                onHoverIndexChanged: if (visible) win.hoveredKey = hoverIndex
+                sourceComponent: ArtKeyboard {
+                    baseSource: bridge.artBaseUrl
+                    slotSource: bridge.artSlotUrl
+                    glowSource: bridge.artGlowUrl
+                    normalSource: bridge.artNormalUrl
+                    artW: bridge.artWidth
+                    artH: bridge.artHeight
+                    artVersion: bridge.artVersion
+                    rects: win.keyRects
+                    slots: win.keySlots
+                    brightness: win.brightness
+                    previewMode: win.activeMode === win.modeEffects
+                    keymapMode: win.activeMode === win.modeKeymap
+                    eyedropperMode: win.eyedropperMode
+                    mixT: 1.0
+                    lutSource: "image://galaxy70/lut?v=" + bridge.lutVersion
+                    lutPrevSource: "image://galaxy70/lutprev?v=" + bridge.lutPrevVersion
+                    previewLutSource: "image://galaxy70/preview?v=" + bridge.previewLutVersion
+                    lightmapSource: "image://galaxy70/lightmap?v=" + bridge.lutVersion
+                    lightmapPrevSource: "image://galaxy70/lightmapprev?v=" + bridge.lutPrevVersion
+                    previewLightmapSource: "image://galaxy70/previewlightmap?v=" + bridge.previewLutVersion
+                    onStrokeStarted: bridge.beginStroke()
+                    onPaintRequested: (index) => win.paint(index)
+                    onEraseRequested: (index) => win.erase(index)
+                    onEyedropRequested: (index) => win.eyedrop(index)
+                    onKeyTriggered: (index) => bridge.triggerPreviewKey(index)
+                    onKeySelected: (index) => win.selectedKeyIndex = index
+                    onHoverIndexChanged: if (visible) win.hoveredKey = hoverIndex
+                }
             }
 
-            // Generic geometry-based fallback renderer (for any board without an art pack)
-            GenericKeyboard {
-                visible: !bridge.hasArtPack
+            // Generic geometry-based fallback renderer (lazy-loaded only when no art pack is active)
+            Loader {
+                id: genericKbLoader
+                active: bridge.hasDevice && !bridge.hasArtPack
+                visible: active
                 anchors.fill: parent
                 anchors.leftMargin: 36
                 anchors.rightMargin: 36
                 anchors.topMargin: 32
                 anchors.bottomMargin: 48
-                layout: win.keyLayout
-                colors: win.activeMode === win.modeEffects ? bridge.previewColors : win.keyColors
-                keymapLabels: win.keymapLabels
-                actuationData: bridge.actuationData
-                liveTravel: bridge.liveTravel
-                maxTravelMm: bridge.maxTravelMm
-                selectedIndices: win.selectedActKeys
-                selectedIndex: win.selectedKeyIndex
-                brightness: win.brightness
-                previewMode: win.activeMode === win.modeEffects
-                keymapMode: win.activeMode === win.modeKeymap
-                actuationMode: win.activeMode === win.modeActuation
-                eyedropperMode: win.eyedropperMode
-                onStrokeStarted: bridge.beginStroke()
-                onPaintRequested: (index) => win.paint(index)
-                onEraseRequested: (index) => win.erase(index)
-                onEyedropRequested: (index) => win.eyedrop(index)
-                onKeyTriggered: (index) => bridge.triggerPreviewKey(index)
-                onKeySelected: (index) => win.selectedKeyIndex = index
-                onKeyToggled: (index, additive) => win.toggleActKey(index, additive)
-                onHoverIndexChanged: if (visible) win.hoveredKey = hoverIndex
+                sourceComponent: GenericKeyboard {
+                    layout: win.keyLayout
+                    colors: win.activeMode === win.modeEffects ? bridge.previewColors : win.keyColors
+                    keymapLabels: win.keymapLabels
+                    actuationData: bridge.actuationData
+                    liveTravel: bridge.liveTravel
+                    maxTravelMm: bridge.maxTravelMm
+                    selectedIndices: win.selectedActKeys
+                    selectedIndex: win.selectedKeyIndex
+                    brightness: win.brightness
+                    previewMode: win.activeMode === win.modeEffects
+                    keymapMode: win.activeMode === win.modeKeymap
+                    actuationMode: win.activeMode === win.modeActuation
+                    eyedropperMode: win.eyedropperMode
+                    onStrokeStarted: bridge.beginStroke()
+                    onPaintRequested: (index) => win.paint(index)
+                    onEraseRequested: (index) => win.erase(index)
+                    onEyedropRequested: (index) => win.eyedrop(index)
+                    onKeyTriggered: (index) => bridge.triggerPreviewKey(index)
+                    onKeySelected: (index) => win.selectedKeyIndex = index
+                    onKeyToggled: (index, additive) => win.toggleActKey(index, additive)
+                    onHoverIndexChanged: if (visible) win.hoveredKey = hoverIndex
+                }
             }
 
             // Quiet hover readout / transient toast below the keyboard
@@ -1368,7 +1424,7 @@ ApplicationWindow {
 
                     ProgressBar {
                         Layout.fillWidth: true
-                        indeterminate: bridge.presetDownloadProgress < 0
+                        indeterminate: visible && bridge.presetDownloadProgress < 0
                         from: 0
                         to: 1
                         value: bridge.presetDownloadProgress >= 0 ? bridge.presetDownloadProgress : 0
@@ -1378,66 +1434,91 @@ ApplicationWindow {
         }
     }
 
-    // ------------------------------------------------------------------ Dialogs
-    SaveProfileDialog {
-        id: saveProfileDialog
-        colMuted: win.colMuted
-        onProfileSaved: (profileName) => {
-            bridge.saveProfile(profileName, win.currentUiState());
-            win.showToast("Saved profile \"" + profileName + "\"", false);
-        }
-    }
-
-    SpecsDialog {
-        id: specsDialog
-        colMuted: win.colMuted
-        colBorderSoft: win.colBorderSoft
-    }
-
-    SettingsDialog {
-        id: settingsDialog
-        colBase: win.colBase
-        colBorder: win.colBorder
-        colBorderSoft: win.colBorderSoft
-        colMuted: win.colMuted
-        colAccent: win.colAccent
-        uiRadius: win.uiRadius
-        appBusy: win.busy
-        onToastRequested: (msg, isErr) => win.showToast(msg, isErr)
-        onOpenPresetLabRequested: presetLabDialog.openLab()
-        onSaveSessionRequested: {
-            if (bridge.hasDevice && bridge.restoreSession) {
-                bridge.saveSessionState(win.currentUiState());
+    // ------------------------------------------------------------------ Dialogs (lazy-loaded on demand)
+    Loader {
+        id: saveProfileLoader
+        active: false
+        anchors.fill: parent
+        sourceComponent: SaveProfileDialog {
+            colMuted: win.colMuted
+            onProfileSaved: (profileName) => {
+                bridge.saveProfile(profileName, win.currentUiState());
+                win.showToast("Saved profile \"" + profileName + "\"", false);
             }
+            onClosed: Qt.callLater(() => { if (!opened) saveProfileLoader.active = false; })
         }
     }
 
-    PresetLabDialog {
-        id: presetLabDialog
-        colText: win.colText
-        colBase: win.colBase
-        colBorder: win.colBorder
-        colMuted: win.colMuted
-        colBorderSoft: win.colBorderSoft
-        colAccent: win.colAccent
-        uiRadius: win.uiRadius
-        onToastRequested: (msg, isErr) => win.showToast(msg, isErr)
-        onPreviewPresetRequested: (devId) => {
-            if (bridge.hasDevice && bridge.deviceId === devId && !bridge.isOfflinePreview) {
-                bridge.reloadPresets();
-            } else {
-                bridge.openOfflinePreset(devId);
+    Loader {
+        id: specsLoader
+        active: false
+        anchors.fill: parent
+        sourceComponent: SpecsDialog {
+            colMuted: win.colMuted
+            colBorderSoft: win.colBorderSoft
+            onClosed: Qt.callLater(() => { if (!opened) specsLoader.active = false; })
+        }
+    }
+
+    Loader {
+        id: settingsLoader
+        active: false
+        anchors.fill: parent
+        sourceComponent: SettingsDialog {
+            colBase: win.colBase
+            colBorder: win.colBorder
+            colBorderSoft: win.colBorderSoft
+            colMuted: win.colMuted
+            colAccent: win.colAccent
+            uiRadius: win.uiRadius
+            appBusy: win.busy
+            onToastRequested: (msg, isErr) => win.showToast(msg, isErr)
+            onOpenPresetLabRequested: win.openPresetLabDialog()
+            onSaveSessionRequested: {
+                if (bridge.hasDevice && bridge.restoreSession) {
+                    bridge.saveSessionState(win.currentUiState());
+                }
             }
+            onClosed: Qt.callLater(() => { if (!opened) settingsLoader.active = false; })
         }
     }
 
-    DriverInstallDialog {
-        id: driverInstallDialog
-        colBase: win.colBase
-        colBorder: win.colBorder
-        colMuted: win.colMuted
-        colAccent: win.colAccent
-        uiRadius: win.uiRadius
+    Loader {
+        id: presetLabLoader
+        active: false
+        anchors.fill: parent
+        sourceComponent: PresetLabDialog {
+            colText: win.colText
+            colBase: win.colBase
+            colBorder: win.colBorder
+            colMuted: win.colMuted
+            colBorderSoft: win.colBorderSoft
+            colAccent: win.colAccent
+            uiRadius: win.uiRadius
+            onToastRequested: (msg, isErr) => win.showToast(msg, isErr)
+            onPreviewPresetRequested: (devId) => {
+                if (bridge.hasDevice && bridge.deviceId === devId && !bridge.isOfflinePreview) {
+                    bridge.reloadPresets();
+                } else {
+                    bridge.openOfflinePreset(devId);
+                }
+            }
+            onClosed: Qt.callLater(() => { if (!opened) presetLabLoader.active = false; })
+        }
+    }
+
+    Loader {
+        id: driverInstallLoader
+        active: false
+        anchors.fill: parent
+        sourceComponent: DriverInstallDialog {
+            colBase: win.colBase
+            colBorder: win.colBorder
+            colMuted: win.colMuted
+            colAccent: win.colAccent
+            uiRadius: win.uiRadius
+            onClosed: Qt.callLater(() => { if (!opened) driverInstallLoader.active = false; })
+        }
     }
 
     ColorDialog {
@@ -1446,13 +1527,18 @@ ApplicationWindow {
         onAccepted: win.brush = win.hexOf(selectedColor)
     }
 
-    RequestSupportDialog {
-        id: requestSupportDialog
-        colText: win.colText
-        colMuted: win.colMuted
-        colBorderSoft: win.colBorderSoft
-        onToastRequested: (msg, isErr) => win.showToast(msg, isErr)
-        onOpenPresetLabRequested: presetLabDialog.openLab()
+    Loader {
+        id: requestSupportLoader
+        active: false
+        anchors.fill: parent
+        sourceComponent: RequestSupportDialog {
+            colText: win.colText
+            colMuted: win.colMuted
+            colBorderSoft: win.colBorderSoft
+            onToastRequested: (msg, isErr) => win.showToast(msg, isErr)
+            onOpenPresetLabRequested: win.openPresetLabDialog()
+            onClosed: Qt.callLater(() => { if (!opened) requestSupportLoader.active = false; })
+        }
     }
     ColorDialog {
         id: effectPicker

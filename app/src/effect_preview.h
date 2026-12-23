@@ -36,6 +36,8 @@ struct EffectPreviewFrame {
     QStringList hexColors;
 };
 
+bool isAnimatedPreviewKind(PreviewKind kind);
+
 QImage buildSlotLut(const std::vector<int> &keySlots, const std::vector<Rgb> &keyColors);
 
 QImage buildBlurredLightmap(const QImage &lut,

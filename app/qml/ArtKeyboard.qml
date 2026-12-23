@@ -65,9 +65,9 @@ Item {
     Image { id: imgGlow; source: root.glowSource; cache: false; visible: false }
     Image { id: imgNormal; source: root.normalSource; cache: false; visible: false }
     Image { id: imgLut; source: root.previewMode ? root.previewLutSource : root.lutSource; asynchronous: false; cache: false; visible: false }
-    Image { id: imgLutPrev; source: root.previewMode ? root.previewLutSource : root.lutPrevSource; asynchronous: false; cache: false; visible: false }
+    Image { id: imgLutPrev; source: root.lutPrevSource; asynchronous: false; cache: false; visible: false }
     Image { id: imgLightmap; source: root.previewMode ? root.previewLightmapSource : root.lightmapSource; smooth: true; asynchronous: false; cache: false; visible: false }
-    Image { id: imgLightmapPrev; source: root.previewMode ? root.previewLightmapSource : root.lightmapPrevSource; smooth: true; asynchronous: false; cache: false; visible: false }
+    Image { id: imgLightmapPrev; source: root.lightmapPrevSource; smooth: true; asynchronous: false; cache: false; visible: false }
 
     ShaderEffect {
         x: (root.width - root.shownW) / 2

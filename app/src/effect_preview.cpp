@@ -31,6 +31,20 @@ inline double hash01(int i) {
 
 }  // namespace
 
+bool isAnimatedPreviewKind(PreviewKind kind) {
+    switch (kind) {
+    case PreviewKind::None:
+    case PreviewKind::Off:
+    case PreviewKind::Solid:
+    case PreviewKind::AlphasMods:
+    case PreviewKind::GradientUD:
+    case PreviewKind::GradientLR:
+        return false;
+    default:
+        return true;
+    }
+}
+
 QImage buildSlotLut(const std::vector<int> &keySlots, const std::vector<Rgb> &keyColors) {
     QImage lut(kSlots, 1, QImage::Format_RGBA8888);
     lut.fill(Qt::black);
@@ -49,8 +63,10 @@ QImage buildBlurredLightmap(const QImage &lut,
                             const std::vector<int> &keySlots,
                             const std::vector<std::array<double, 4>> &keyRects) {
     constexpr int W = 160, H = 64;
-    std::vector<float> buf(size_t(W * H * 3), 0.0f);
-    std::vector<float> tmp(size_t(W * H * 3), 0.0f);
+    thread_local std::vector<float> buf;
+    thread_local std::vector<float> tmp;
+    buf.assign(size_t(W * H * 3), 0.0f);
+    tmp.resize(size_t(W * H * 3));
 
     const size_t count = std::min(keySlots.size(), keyRects.size());
     for (size_t i = 0; i < count; ++i) {

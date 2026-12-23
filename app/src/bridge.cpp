@@ -137,13 +137,20 @@ Bridge::Bridge(QObject *parent)
     connect(&themeSyncWatcher_, &QFileSystemWatcher::directoryChanged, this, [this] { themeSyncDebounce_.start(); });
 
     lastExternalStateTs_ = QDateTime::currentMSecsSinceEpoch();
-    externalStateTimer_.setInterval(150);
-    connect(&externalStateTimer_, &QTimer::timeout, this, &Bridge::pollExternalLightingState);
-    externalStateTimer_.start();
+    externalStateDebounce_.setSingleShot(true);
+    externalStateDebounce_.setInterval(30);
+    connect(&externalStateDebounce_, &QTimer::timeout, this, &Bridge::pollExternalLightingState);
+    connect(&externalStateWatcher_, &QFileSystemWatcher::fileChanged, this, [this] {
+        externalStateDebounce_.start();
+    });
+    connect(&externalStateWatcher_, &QFileSystemWatcher::directoryChanged, this, [this] {
+        externalStateDebounce_.start();
+    });
 
     migrateLegacyCachedPresets();
     updatePresetsWatcher();
     updateThemeSyncWatcher();
+    updateExternalStateWatcher();
 
     thread_ = std::thread(&Bridge::workerLoop, this);
 }
@@ -260,14 +267,10 @@ void Bridge::setLivePreviewEnabled(bool v) {
     if (livePreviewEnabled_ == v) return;
     livePreviewEnabled_ = v;
     QSettings().setValue(QStringLiteral("display/livePreview"), v);
-    if (previewActive_) {
-        if (livePreviewEnabled_) {
-            renderEffectFrame();
-            previewTimer_.start();
-        } else {
-            previewTimer_.stop();
-        }
+    if (previewActive_ && livePreviewEnabled_ && !windowHidden_) {
+        renderEffectFrame();
     }
+    updatePreviewTimerState();
     emit settingsChanged();
 }
 
@@ -304,7 +307,23 @@ void Bridge::updateThemeSyncWatcher() {
     }
 }
 
+void Bridge::updateExternalStateWatcher() {
+    const QString path = g70::externalLightingStatePath();
+    const QFileInfo fi(path);
+    const QString parentDir = fi.absolutePath();
+    if (!parentDir.isEmpty()) {
+        QDir().mkpath(parentDir);
+        if (!externalStateWatcher_.directories().contains(parentDir)) {
+            externalStateWatcher_.addPath(parentDir);
+        }
+    }
+    if (fi.exists() && !externalStateWatcher_.files().contains(path)) {
+        externalStateWatcher_.addPath(path);
+    }
+}
+
 void Bridge::pollExternalLightingState() {
+    updateExternalStateWatcher();
     if (!active_ || offlinePreview_) return;
     const QString path = g70::externalLightingStatePath();
     const QFileInfo fi(path);
@@ -732,6 +751,7 @@ void Bridge::activateBackend(g70::KeyboardBackend *backend, bool offline) {
     emit actuationChanged();
     emit liveTravelChanged();
     emit deviceSettingsChanged();
+    updatePreviewTimerState();
 
     if (!offline && (info_.caps.hasActuation || info_.caps.hasPollingRate || info_.caps.hasSocd)) {
         if (info_.caps.hasActuation) readActuation();
@@ -783,6 +803,7 @@ void Bridge::clearBackend() {
     liveTravel_.clear();
     if (liveTravelActive_) setLiveTravelActive(false);
     clearUndoHistory();
+    updatePreviewTimerState();
     emit profilesChanged();
     emit deviceChanged();
     emit colorsReset({});
@@ -901,6 +922,7 @@ void Bridge::openOfflinePreset(const QString &deviceId) {
     emit liveTravelChanged();
     emit deviceSettingsChanged();
     emit transportChanged(QStringLiteral("none"), -1);
+    updatePreviewTimerState();
 }
 
 void Bridge::closeOfflineDevice() {
@@ -991,6 +1013,11 @@ bool Bridge::removeDriver(const QString &backend) {
     QSettings().remove(QStringLiteral("drivers/approvedSha256/") + key);
 
     submit(QStringLiteral("remove_driver"), [this, stdKey, key]() -> QString {
+        if (lastFoundBackend_ && lastFoundInfo_.backend == stdKey) {
+            lastFoundBackend_ = nullptr;
+            lastFoundInfo_ = {};
+        }
+        lastPluggedHidIds_.clear();
         processBackends_.erase(stdKey);
         {
             std::lock_guard<std::mutex> lk(mu_);
@@ -1407,6 +1434,12 @@ void Bridge::refresh(bool userInitiated) {
             promptedDrivers_.clear();
         }
         g70::KeyboardBackend *chosen = probeAnyBackend();
+        lastPluggedHidIds_ = g70::enumeratePluggedHidIds();
+        lastFoundBackend_ = chosen;
+        lastFoundInfo_ = chosen ? chosen->info() : g70::DeviceInfo{};
+        lastTransport_ = chosen ? lastFoundInfo_.transport : "none";
+        lastDeviceId_ = chosen ? lastFoundInfo_.id : "";
+        idleHousekeepingTicks_ = 0;
 
         if (!chosen) {
             onMain(this, [this] { handleNoDevice(); });
@@ -1821,15 +1854,55 @@ void Bridge::removeSocdPair(int keyA, int keyB) {
 }
 
 // --------------------------------------------------------------------------- live effect preview
+void Bridge::updatePreviewTimerState() {
+    if (!active_ || !previewActive_ || !livePreviewEnabled_ || windowHidden_) {
+        previewTimer_.stop();
+        return;
+    }
+    g70::PreviewKind kind = g70::PreviewKind::Solid;
+    for (const auto &e : active_->effects()) {
+        if (e.id == previewEffect_) {
+            kind = e.preview;
+            break;
+        }
+    }
+    if (!g70::isAnimatedPreviewKind(kind)) {
+        previewTimer_.stop();
+        return;
+    }
+    const int targetInterval = windowActive_ ? 33 : 66;
+    if (previewTimer_.interval() != targetInterval) {
+        previewTimer_.setInterval(targetInterval);
+    }
+    if (!previewTimer_.isActive()) {
+        previewTimer_.start();
+    }
+}
+
+void Bridge::setWindowActive(bool active) {
+    if (windowActive_ == active) return;
+    windowActive_ = active;
+    updatePreviewTimerState();
+    emit windowActiveChanged();
+}
+
+void Bridge::setWindowHidden(bool hidden) {
+    if (windowHidden_ == hidden) return;
+    windowHidden_ = hidden;
+    if (!windowHidden_ && previewActive_ && livePreviewEnabled_) {
+        renderEffectFrame();
+    }
+    updatePreviewTimerState();
+    emit windowHiddenChanged();
+}
+
 void Bridge::setPreviewActive(bool active) {
     if (previewActive_ == active) return;
     previewActive_ = active;
-    if (previewActive_ && livePreviewEnabled_) {
+    if (previewActive_ && livePreviewEnabled_ && !windowHidden_) {
         renderEffectFrame();
-        previewTimer_.start();
-    } else {
-        previewTimer_.stop();
     }
+    updatePreviewTimerState();
     emit previewActiveChanged();
 }
 
@@ -1839,7 +1912,8 @@ void Bridge::setEffectPreview(int effect, const QString &hexColor, int speed, in
     previewSpeed_ = std::clamp(speed, 0, 5);
     previewDirection_ = std::clamp(direction, 0, 3);
     previewColorful_ = colorful;
-    if (previewActive_ && livePreviewEnabled_) renderEffectFrame();
+    if (previewActive_ && livePreviewEnabled_ && !windowHidden_) renderEffectFrame();
+    updatePreviewTimerState();
 }
 
 void Bridge::triggerPreviewKey(int index) {
@@ -1918,7 +1992,7 @@ void Bridge::workerLoop() {
         std::function<void()> job;
         {
             std::unique_lock<std::mutex> lk(mu_);
-            const bool woken = cv_.wait_for(lk, std::chrono::milliseconds(1500),
+            const bool woken = cv_.wait_for(lk, std::chrono::milliseconds(2000),
                                             [this] { return stop_ || !jobs_.empty(); });
             if (stop_) return;
             if (woken && !jobs_.empty()) {
@@ -1954,6 +2028,37 @@ void Bridge::housekeeping() {
         return;
     }
 
+    const std::set<std::string> pluggedIds = g70::enumeratePluggedHidIds();
+    const bool usbChanged = (pluggedIds != lastPluggedHidIds_);
+    bool hasWirelessPossibility = (lastTransport_ == "dongle");
+    if (!hasWirelessPossibility && lastTransport_ == "none") {
+        for (const std::string &id : pluggedIds) {
+            if (g70::isLogitechReceiverId(id)) {
+                hasWirelessPossibility = true;
+                break;
+            }
+        }
+    }
+
+    const bool shouldProbe = usbChanged || (hasWirelessPossibility && (++idleHousekeepingTicks_ >= 3));
+    if (!shouldProbe) {
+        if (lastFoundBackend_ && lastFoundInfo_.caps.hasBattery) {
+            const auto now = steady_clock::now();
+            const int pollSec = batteryPollSeconds_.load();
+            if (lastBatteryAt_.time_since_epoch().count() == 0 || now - lastBatteryAt_ >= seconds(pollSec)) {
+                lastBatteryAt_ = now;
+                const int pct = lastFoundBackend_->readBattery();
+                if (pct != lastBattery_) {
+                    lastBattery_ = pct;
+                    onMain(this, [this, pct] { emit transportChanged(QStringLiteral("dongle"), pct); });
+                }
+            }
+        }
+        return;
+    }
+
+    idleHousekeepingTicks_ = 0;
+    lastPluggedHidIds_ = pluggedIds;
     g70::KeyboardBackend *found = probeAnyBackend();
 
     if (!found && lastTransport_ != "none") {
@@ -1967,6 +2072,8 @@ void Bridge::housekeeping() {
     }
 
     const g70::DeviceInfo inf = found ? found->info() : g70::DeviceInfo{};
+    lastFoundBackend_ = found;
+    lastFoundInfo_ = inf;
     const std::string curTransport = found ? inf.transport : "none";
     const std::string curId = found ? inf.id : "";
     const bool changed = (curTransport != lastTransport_) || (curId != lastDeviceId_);

@@ -6,6 +6,7 @@
 #include "definition_fetcher.h"
 #include "preset_loader.h"
 
+#include <QDateTime>
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -15,6 +16,7 @@
 #include <hidapi.h>
 
 #include <map>
+#include <mutex>
 #include <set>
 #include <string>
 
@@ -72,22 +74,51 @@ std::vector<DiscoveredCandidate> discoverBackendCandidates(
         bool hasArtPack = false;
     };
     std::map<std::string, IndexEntry> indexMap;
-    if (!presetsRepoUrl.trimmed().isEmpty()) {
-        const QByteArray idxBytes = DefinitionFetcher::fetchRemoteIndex(presetsRepoUrl, false);
-        const QJsonArray arr = QJsonDocument::fromJson(idxBytes).object().value(QStringLiteral("keyboards")).toArray();
-        for (const QJsonValue &v : arr) {
-            const QJsonObject o = v.toObject();
-            const std::string kid = o.value(QStringLiteral("id")).toString().trimmed().toLower().toStdString();
-            const std::string b = o.value(QStringLiteral("backend")).toString().trimmed().toLower().toStdString();
-            if (!kid.empty() && !b.empty()) {
-                const QString relPath = o.value(QStringLiteral("path"))
-                    .toString(QStringLiteral("keyboards/") + QString::fromStdString(kid)).trimmed();
-                indexMap[kid] = {
-                    b,
-                    o.value(QStringLiteral("name")).toString(QString::fromStdString(kid)),
-                    relPath,
-                    o.value(QStringLiteral("hasArtPack")).toBool(false),
-                };
+    const QString trimmedRepoUrl = presetsRepoUrl.trimmed();
+    if (!trimmedRepoUrl.isEmpty()) {
+        static std::mutex indexCacheMu;
+        static QString cachedRepoUrl;
+        static qint64 cachedIndexMtime = -1;
+        static std::map<std::string, IndexEntry> cachedIndexMap;
+
+        const QString indexPath = DefinitionFetcher::cachedPresetsDir() + QStringLiteral("/index.json");
+        const QFileInfo indexFi(indexPath);
+        const qint64 mtime = indexFi.exists() ? indexFi.lastModified().toMSecsSinceEpoch() : -1;
+        const qint64 ageSecs = indexFi.exists() ? indexFi.lastModified().secsTo(QDateTime::currentDateTime()) : -1;
+        const bool fileFresh = indexFi.exists() && ageSecs >= 0 && ageSecs < 6 * 3600;
+
+        bool hit = false;
+        if (fileFresh) {
+            std::lock_guard<std::mutex> lk(indexCacheMu);
+            if (cachedRepoUrl == trimmedRepoUrl && cachedIndexMtime == mtime && !cachedIndexMap.empty()) {
+                indexMap = cachedIndexMap;
+                hit = true;
+            }
+        }
+        if (!hit) {
+            const QByteArray idxBytes = DefinitionFetcher::fetchRemoteIndex(trimmedRepoUrl, false);
+            const QJsonArray arr = QJsonDocument::fromJson(idxBytes).object().value(QStringLiteral("keyboards")).toArray();
+            for (const QJsonValue &v : arr) {
+                const QJsonObject o = v.toObject();
+                const std::string kid = o.value(QStringLiteral("id")).toString().trimmed().toLower().toStdString();
+                const std::string b = o.value(QStringLiteral("backend")).toString().trimmed().toLower().toStdString();
+                if (!kid.empty() && !b.empty()) {
+                    const QString relPath = o.value(QStringLiteral("path"))
+                        .toString(QStringLiteral("keyboards/") + QString::fromStdString(kid)).trimmed();
+                    indexMap[kid] = {
+                        b,
+                        o.value(QStringLiteral("name")).toString(QString::fromStdString(kid)),
+                        relPath,
+                        o.value(QStringLiteral("hasArtPack")).toBool(false),
+                    };
+                }
+            }
+            const QFileInfo updatedFi(indexPath);
+            if (updatedFi.exists() && !indexMap.empty()) {
+                std::lock_guard<std::mutex> lk(indexCacheMu);
+                cachedRepoUrl = trimmedRepoUrl;
+                cachedIndexMtime = updatedFi.lastModified().toMSecsSinceEpoch();
+                cachedIndexMap = indexMap;
             }
         }
     }

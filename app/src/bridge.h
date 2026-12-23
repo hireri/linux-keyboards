@@ -55,6 +55,8 @@ class Bridge : public QObject {
     Q_PROPERTY(int lutPrevVersion READ lutPrevVersion NOTIFY lutPrevChanged)
     Q_PROPERTY(int previewLutVersion READ previewLutVersion NOTIFY previewLutChanged)
     Q_PROPERTY(bool previewActive READ previewActive WRITE setPreviewActive NOTIFY previewActiveChanged)
+    Q_PROPERTY(bool windowActive READ windowActive WRITE setWindowActive NOTIFY windowActiveChanged)
+    Q_PROPERTY(bool windowHidden READ windowHidden WRITE setWindowHidden NOTIFY windowHiddenChanged)
     Q_PROPERTY(QStringList previewColors READ previewColors NOTIFY previewColorsChanged)
 
     // Active device metadata & capabilities
@@ -191,6 +193,10 @@ public:
     int lutPrevVersion() const { return lutPrevVersion_; }
     int previewLutVersion() const { return previewLutVersion_; }
     bool previewActive() const { return previewActive_; }
+    bool windowActive() const { return windowActive_; }
+    void setWindowActive(bool active);
+    bool windowHidden() const { return windowHidden_; }
+    void setWindowHidden(bool hidden);
     QStringList previewColors() const { return previewColors_; }
 
     bool hasDevice() const { return active_ != nullptr; }
@@ -334,6 +340,8 @@ signals:
     void lutPrevChanged();
     void previewLutChanged();
     void previewActiveChanged();
+    void windowActiveChanged();
+    void windowHiddenChanged();
     void previewColorsChanged();
     void profilesChanged();
     void undoChanged();
@@ -363,6 +371,8 @@ private:
     void loadSettings();
     void updatePresetsWatcher();
     void updateThemeSyncWatcher();
+    void updateExternalStateWatcher();
+    void updatePreviewTimerState();
     void onSystemThemeFilesChanged();
     void pollExternalLightingState();
     QJsonArray colorHexArray() const;
@@ -423,13 +433,16 @@ private:
     g70::SystemPalette systemPalette_;
     QFileSystemWatcher themeSyncWatcher_;
     QTimer themeSyncDebounce_;
-    QTimer externalStateTimer_;
+    QFileSystemWatcher externalStateWatcher_;
+    QTimer externalStateDebounce_;
     qint64 lastExternalStateTs_ = 0;
     QFileSystemWatcher presetsWatcher_;
     g70::PresetLabService presetLab_;
 
     // Effect preview state
     bool previewActive_ = false;
+    bool windowActive_ = true;
+    bool windowHidden_ = false;
     int previewEffect_ = 6;
     g70::Rgb previewColor_{10, 132, 255};
     int previewSpeed_ = 3;
@@ -469,6 +482,10 @@ private:
     std::atomic<bool> cancelDriverDownload_{false};
     std::string lastTransport_ = "none";
     std::string lastDeviceId_;
+    std::set<std::string> lastPluggedHidIds_;
+    g70::KeyboardBackend *lastFoundBackend_ = nullptr;
+    g70::DeviceInfo lastFoundInfo_;
+    int idleHousekeepingTicks_ = 0;
     int consecutiveMisses_ = 0;
     int lastBattery_ = -1;
     std::chrono::steady_clock::time_point lastBatteryAt_{};
