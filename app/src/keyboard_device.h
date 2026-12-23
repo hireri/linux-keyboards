@@ -86,14 +86,25 @@ struct EffectSpec {
     PreviewKind preview = PreviewKind::None;
 };
 
+struct LightBarState {
+    int effectId = 0;
+    Rgb color{255, 255, 255};
+    int brightness = 4;
+    int speed = 3;
+    bool colorful = false;
+};
+
 struct Capabilities {
     bool hasPerKeyRgb = false;
     bool hasEffects = false;
+    bool hasLightBar = false;
     bool hasKeymap = false;
     bool hasReadBack = false;
     bool hasBattery = false;
     int maxBrightness = 5;
     int maxSpeed = 5;
+    int lightBarMaxBrightness = 4;
+    int lightBarMaxSpeed = 5;
 
     // Hall-Effect / Analog & Performance capabilities
     bool hasActuation = false;
@@ -146,6 +157,16 @@ public:
                              int direction, bool colorful) {
         (void)effectId; (void)color; (void)brightness;
         (void)speed; (void)direction; (void)colorful;
+    }
+
+    // Secondary lighting zone (e.g., front/side neon light bar)
+    virtual const std::vector<EffectSpec> &lightBarEffects() const {
+        static const std::vector<EffectSpec> kEmpty;
+        return kEmpty;
+    }
+    virtual LightBarState readLightBar() { return {}; }
+    virtual void applyLightBar(int effectId, Rgb color, int brightness, int speed, bool colorful) {
+        (void)effectId; (void)color; (void)brightness; (void)speed; (void)colorful;
     }
 
     // VIA dynamic keymap

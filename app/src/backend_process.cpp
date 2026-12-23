@@ -223,11 +223,14 @@ DeviceInfo parseDeviceInfo(const QJsonObject &o, const std::string &fallbackBack
     const QJsonObject c = o.value(QStringLiteral("caps")).toObject();
     d.caps.hasPerKeyRgb = c.value(QStringLiteral("hasPerKeyRgb")).toBool(false);
     d.caps.hasEffects = c.value(QStringLiteral("hasEffects")).toBool(false);
+    d.caps.hasLightBar = c.value(QStringLiteral("hasLightBar")).toBool(false);
     d.caps.hasKeymap = c.value(QStringLiteral("hasKeymap")).toBool(false);
     d.caps.hasReadBack = c.value(QStringLiteral("hasReadBack")).toBool(false);
     d.caps.hasBattery = c.value(QStringLiteral("hasBattery")).toBool(false);
     d.caps.maxBrightness = c.value(QStringLiteral("maxBrightness")).toInt(5);
     d.caps.maxSpeed = c.value(QStringLiteral("maxSpeed")).toInt(5);
+    d.caps.lightBarMaxBrightness = c.value(QStringLiteral("lightBarMaxBrightness")).toInt(4);
+    d.caps.lightBarMaxSpeed = c.value(QStringLiteral("lightBarMaxSpeed")).toInt(5);
     d.caps.hasActuation = c.value(QStringLiteral("hasActuation")).toBool(false);
     d.caps.hasRapidTrigger = c.value(QStringLiteral("hasRapidTrigger")).toBool(false);
     d.caps.hasDeadzone = c.value(QStringLiteral("hasDeadzone")).toBool(false);
@@ -634,6 +637,28 @@ void ProcessBackend::refreshStaticMetadata() {
         e.preview = previewKindFromInt(o.value(QStringLiteral("preview")).toInt(0));
         effects_.push_back(std::move(e));
     }
+
+    lightBarEffects_.clear();
+    if (info_.caps.hasLightBar) {
+        try {
+            const QJsonArray lbArr = call(QStringLiteral("light_bar_effects")).toArray();
+            for (const QJsonValue &v : lbArr) {
+                const QJsonObject o = v.toObject();
+                EffectSpec e;
+                e.id = o.value(QStringLiteral("id")).toInt(0);
+                e.name = o.value(QStringLiteral("name")).toString().toStdString();
+                e.isOff = o.value(QStringLiteral("isOff")).toBool(false);
+                e.alwaysRainbow = o.value(QStringLiteral("alwaysRainbow")).toBool(false);
+                e.usesSpeed = o.value(QStringLiteral("usesSpeed")).toBool(true);
+                e.usesDirection = o.value(QStringLiteral("usesDirection")).toBool(false);
+                e.isReactive = o.value(QStringLiteral("isReactive")).toBool(false);
+                e.preview = previewKindFromInt(o.value(QStringLiteral("preview")).toInt(0));
+                lightBarEffects_.push_back(std::move(e));
+            }
+        } catch (...) {
+            // Older driver binary without light_bar_effects RPC.
+        }
+    }
     metadataLoaded_ = true;
 }
 
@@ -708,6 +733,32 @@ void ProcessBackend::applyEffect(int effectId, Rgb color, int brightness, int sp
     params.insert(QStringLiteral("direction"), direction);
     params.insert(QStringLiteral("colorful"), colorful);
     call(QStringLiteral("apply_effect"), params, 4000);
+}
+
+LightBarState ProcessBackend::readLightBar() {
+    auto lk = lockRunning();
+    const QJsonObject o = call(QStringLiteral("read_light_bar"), {}, 4000).toObject();
+    LightBarState st;
+    st.effectId = o.value(QStringLiteral("effectId")).toInt(0);
+    st.brightness = o.value(QStringLiteral("brightness")).toInt(4);
+    st.speed = o.value(QStringLiteral("speed")).toInt(3);
+    st.colorful = o.value(QStringLiteral("colorful")).toBool(false);
+    const QJsonArray c = o.value(QStringLiteral("color")).toArray();
+    if (c.size() >= 3) {
+        st.color = {uint8_t(c[0].toInt(255)), uint8_t(c[1].toInt(255)), uint8_t(c[2].toInt(255))};
+    }
+    return st;
+}
+
+void ProcessBackend::applyLightBar(int effectId, Rgb color, int brightness, int speed, bool colorful) {
+    auto lk = lockRunning();
+    QJsonObject params;
+    params.insert(QStringLiteral("effectId"), effectId);
+    params.insert(QStringLiteral("color"), rgbToJson(color));
+    params.insert(QStringLiteral("brightness"), brightness);
+    params.insert(QStringLiteral("speed"), speed);
+    params.insert(QStringLiteral("colorful"), colorful);
+    call(QStringLiteral("apply_light_bar"), params, 4000);
 }
 
 std::vector<KeyActuation> ProcessBackend::readActuationAll() {

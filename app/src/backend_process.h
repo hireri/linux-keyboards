@@ -32,6 +32,7 @@ public:
     DeviceInfo info() const override;
     const std::vector<KeySpec> &layout() const override { return layout_; }
     const std::vector<EffectSpec> &effects() const override { return effects_; }
+    const std::vector<EffectSpec> &lightBarEffects() const override { return lightBarEffects_; }
 
     bool probe() override;
     int readBattery() override;
@@ -41,6 +42,9 @@ public:
 
     void applyEffect(int effectId, Rgb color, int brightness, int speed,
                      int direction, bool colorful) override;
+
+    LightBarState readLightBar() override;
+    void applyLightBar(int effectId, Rgb color, int brightness, int speed, bool colorful) override;
 
     std::vector<KeyActuation> readActuationAll() override;
     void applyActuation(const std::vector<int> &keyIndices, const KeyActuation &cfg) override;
@@ -89,6 +93,7 @@ private:
     DeviceInfo info_;
     std::vector<KeySpec> layout_;
     std::vector<EffectSpec> effects_;
+    std::vector<EffectSpec> lightBarEffects_;
     bool metadataLoaded_ = false;
 };
 

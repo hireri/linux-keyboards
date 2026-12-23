@@ -62,6 +62,9 @@ bool jsonBool(const QJsonObject &obj, const QString &key) {
 void parseCapabilities(const QJsonObject &capsObj, Capabilities &caps) {
     caps.hasPerKeyRgb = jsonBool(capsObj, QStringLiteral("perKeyRgb"));
     caps.hasEffects = jsonBool(capsObj, QStringLiteral("effects"));
+    caps.hasLightBar = jsonBool(capsObj, QStringLiteral("lightBar"));
+    caps.lightBarMaxBrightness = capsObj.value(QStringLiteral("lightBarMaxBrightness")).toInt(4);
+    caps.lightBarMaxSpeed = capsObj.value(QStringLiteral("lightBarMaxSpeed")).toInt(5);
     caps.hasKeymap = jsonBool(capsObj, QStringLiteral("keymap"));
     caps.hasReadBack = jsonBool(capsObj, QStringLiteral("readBack"));
     caps.hasBattery = jsonBool(capsObj, QStringLiteral("battery"));

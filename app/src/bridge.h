@@ -67,6 +67,14 @@ class Bridge : public QObject {
     Q_PROPERTY(QString backendKind READ backendKind NOTIFY deviceChanged)
     Q_PROPERTY(bool hasPerKeyRgb READ hasPerKeyRgb NOTIFY deviceChanged)
     Q_PROPERTY(bool hasEffects READ hasEffects NOTIFY deviceChanged)
+    Q_PROPERTY(bool hasLightBar READ hasLightBar NOTIFY deviceChanged)
+    Q_PROPERTY(int lightBarMaxBrightness READ lightBarMaxBrightness NOTIFY deviceChanged)
+    Q_PROPERTY(int lightBarMaxSpeed READ lightBarMaxSpeed NOTIFY deviceChanged)
+    Q_PROPERTY(int lightBarEffectId READ lightBarEffectId NOTIFY lightBarChanged)
+    Q_PROPERTY(QString lightBarColor READ lightBarColor NOTIFY lightBarChanged)
+    Q_PROPERTY(int lightBarBrightness READ lightBarBrightness NOTIFY lightBarChanged)
+    Q_PROPERTY(int lightBarSpeed READ lightBarSpeed NOTIFY lightBarChanged)
+    Q_PROPERTY(bool lightBarColorful READ lightBarColorful NOTIFY lightBarChanged)
     Q_PROPERTY(bool hasKeymap READ hasKeymap NOTIFY deviceChanged)
     Q_PROPERTY(bool hasReadBack READ hasReadBack NOTIFY deviceChanged)
     Q_PROPERTY(bool hasBattery READ hasBattery NOTIFY deviceChanged)
@@ -142,6 +150,7 @@ public:
 
     Q_INVOKABLE QVariantList layout() const;
     Q_INVOKABLE QVariantList effects() const;
+    Q_INVOKABLE QVariantList lightBarEffects() const;
     Q_INVOKABLE QStringList colors() const;
     Q_INVOKABLE QVariantList keyRects() const;
     Q_INVOKABLE QVariantList commonKeycodes() const;
@@ -210,6 +219,14 @@ public:
     QString backendKind() const { return QString::fromStdString(info_.backend); }
     bool hasPerKeyRgb() const { return active_ && info_.caps.hasPerKeyRgb; }
     bool hasEffects() const { return active_ && info_.caps.hasEffects; }
+    bool hasLightBar() const { return active_ && info_.caps.hasLightBar; }
+    int lightBarMaxBrightness() const { return active_ ? info_.caps.lightBarMaxBrightness : 4; }
+    int lightBarMaxSpeed() const { return active_ ? info_.caps.lightBarMaxSpeed : 5; }
+    int lightBarEffectId() const { return lightBar_.effectId; }
+    QString lightBarColor() const { return hexOf(lightBar_.color); }
+    int lightBarBrightness() const { return lightBar_.brightness; }
+    int lightBarSpeed() const { return lightBar_.speed; }
+    bool lightBarColorful() const { return lightBar_.colorful; }
     bool hasKeymap() const { return active_ && info_.caps.hasKeymap; }
     bool hasReadBack() const { return active_ && info_.caps.hasReadBack; }
     bool hasBattery() const { return active_ && info_.caps.hasBattery; }
@@ -297,6 +314,8 @@ public slots:
     void applyPerKey(int brightness);
     void applyEffect(int effect, const QString &hexColor, int brightness, int speed,
                      int direction, bool colorful);
+    void readLightBar();
+    void applyLightBar(int effect, const QString &hexColor, int brightness, int speed, bool colorful);
     void syncWithSystemTheme();
     void readKeys();
 
@@ -325,6 +344,7 @@ public slots:
 
 signals:
     void deviceChanged();
+    void lightBarChanged();
     void colorsReset(const QStringList &colors);
     void colorChanged(int index, const QString &hex);
     void statusChanged(const QString &status);
@@ -465,6 +485,7 @@ private:
     int activeProfileSlot_ = 0;
     bool winLock_ = false;
     bool macMode_ = false;
+    g70::LightBarState lightBar_;
 
     std::mutex mu_;
     std::condition_variable cv_;

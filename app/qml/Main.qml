@@ -50,6 +50,12 @@ ApplicationWindow {
     property int speed: 3
     property int direction: 0
     property bool colorful: false
+    property bool editingLightBar: false
+    property int lbEffectId: 1
+    property string lbColor: "#0a84ff"
+    property int lbBrightness: 4
+    property int lbSpeed: 3
+    property bool lbColorful: false
     property bool eyedropperMode: false
     property bool initialProbeDone: false
     property bool restoringState: false
@@ -170,16 +176,21 @@ ApplicationWindow {
 
     function alpha(c, a) { return Qt.rgba(c.r, c.g, c.b, a); }
 
-    // Active effect metadata from effectsModel
+    // Active effect metadata (keys or light bar)
     property var currentEffectObj: ({ isOff: false, alwaysRainbow: false, usesSpeed: true, usesDirection: false, isReactive: false, hasPreview: true })
-    readonly property bool fxIsOff: !!currentEffectObj.isOff
-    readonly property bool fxAlwaysRainbow: !!currentEffectObj.alwaysRainbow
-    readonly property bool fxIsRainbow: fxAlwaysRainbow || win.colorful
+    property var currentLbEffectObj: ({ isOff: false, alwaysRainbow: false, usesSpeed: true, usesDirection: false, isReactive: false, hasPreview: false })
+    readonly property bool lbActive: win.activeMode === win.modeEffects && bridge.hasLightBar && win.editingLightBar
+    readonly property var activeFxObj: lbActive ? currentLbEffectObj : currentEffectObj
+    readonly property bool fxIsOff: !!activeFxObj.isOff
+    readonly property bool fxAlwaysRainbow: !!activeFxObj.alwaysRainbow
+    readonly property bool fxIsRainbow: fxAlwaysRainbow || (lbActive ? win.lbColorful : win.colorful)
     readonly property bool fxUsesColor: !fxIsOff && !fxAlwaysRainbow
-    readonly property bool fxUsesSpeed: !!currentEffectObj.usesSpeed
-    readonly property bool fxUsesDirection: !!currentEffectObj.usesDirection
-    readonly property bool fxIsReactive: !!currentEffectObj.isReactive
-    readonly property bool fxHasPreview: currentEffectObj.hasPreview !== false
+    readonly property bool fxUsesSpeed: !!activeFxObj.usesSpeed
+    readonly property bool fxUsesDirection: !lbActive && !!activeFxObj.usesDirection
+    readonly property bool fxIsReactive: !lbActive && !!activeFxObj.isReactive
+    readonly property bool fxHasPreview: !lbActive && activeFxObj.hasPreview !== false
+    readonly property string activeEffectColor: lbActive ? win.lbColor : win.effectColor
+    readonly property int activeEffectSpeed: lbActive ? win.lbSpeed : win.speed
 
     // ------------------------------------------------------------------ helpers
     function hexOf(c) {
@@ -203,7 +214,12 @@ ApplicationWindow {
             effectId: win.effectId,
             speed: win.speed,
             direction: win.direction,
-            colorful: win.colorful
+            colorful: win.colorful,
+            lbEffectId: win.lbEffectId,
+            lbColor: win.lbColor,
+            lbBrightness: win.lbBrightness,
+            lbSpeed: win.lbSpeed,
+            lbColorful: win.lbColorful
         };
     }
     function applyUiState(state) {
@@ -216,6 +232,11 @@ ApplicationWindow {
         if (state.speed !== undefined) win.speed = state.speed;
         if (state.direction !== undefined) win.direction = state.direction;
         if (state.colorful !== undefined) win.colorful = !!state.colorful;
+        if (state.lbEffectId !== undefined) win.lbEffectId = state.lbEffectId;
+        if (state.lbColor !== undefined) win.lbColor = state.lbColor;
+        if (state.lbBrightness !== undefined) win.lbBrightness = state.lbBrightness;
+        if (state.lbSpeed !== undefined) win.lbSpeed = state.lbSpeed;
+        if (state.lbColorful !== undefined) win.lbColorful = !!state.lbColorful;
         if (state.mode !== undefined) {
             for (let tabIndex = 0; tabIndex < win.availableTabs.length; tabIndex++) {
                 if (win.availableTabs[tabIndex].key === state.mode) {
@@ -226,6 +247,7 @@ ApplicationWindow {
         }
         win.restoringState = false;
         syncCurrentEffectObj();
+        syncCurrentLbEffectObj();
         syncEffectPreview();
     }
     function scheduleSessionSave() {
@@ -274,6 +296,30 @@ ApplicationWindow {
             }
         }
     }
+    function syncCurrentLbEffectObj() {
+        for (let idx = 0; idx < lightBarEffectsModel.count; idx++) {
+            const effect = lightBarEffectsModel.get(idx);
+            if (effect.id === win.lbEffectId) {
+                win.currentLbEffectObj = {
+                    isOff: effect.isOff, alwaysRainbow: effect.alwaysRainbow,
+                    usesSpeed: effect.usesSpeed, usesDirection: false,
+                    isReactive: false, hasPreview: false
+                };
+                if (lightBarEffectBox.currentIndex !== idx) lightBarEffectBox.currentIndex = idx;
+                return;
+            }
+        }
+    }
+    function syncLightBarFromBridge() {
+        win.restoringState = true;
+        win.lbEffectId = bridge.lightBarEffectId;
+        win.lbColor = bridge.lightBarColor;
+        win.lbBrightness = bridge.lightBarBrightness;
+        win.lbSpeed = bridge.lightBarSpeed;
+        win.lbColorful = bridge.lightBarColorful;
+        win.restoringState = false;
+        syncCurrentLbEffectObj();
+    }
     function reloadDeviceData() {
         const layout = bridge.layout();
         const slots = [], labels = [];
@@ -295,6 +341,20 @@ ApplicationWindow {
         }
         if (!effectFound && effects.length > 0) win.effectId = effects[0].id;
         syncCurrentEffectObj();
+
+        lightBarEffectsModel.clear();
+        if (bridge.hasLightBar) {
+            const lbEffects = bridge.lightBarEffects();
+            let lbFound = false;
+            for (let idx = 0; idx < lbEffects.length; idx++) {
+                lightBarEffectsModel.append(lbEffects[idx]);
+                if (lbEffects[idx].id === win.lbEffectId) lbFound = true;
+            }
+            if (!lbFound && lbEffects.length > 0) win.lbEffectId = lbEffects[0].id;
+            syncCurrentLbEffectObj();
+        } else {
+            win.editingLightBar = false;
+        }
 
         if (win.tab >= win.availableTabs.length) win.tab = 0;
         win.selectedKeyIndex = -1;
@@ -328,6 +388,11 @@ ApplicationWindow {
     onDirectionChanged: { syncEffectPreview(); scheduleSessionSave(); scheduleLiveApply(); }
     onColorfulChanged: { syncEffectPreview(); scheduleSessionSave(); scheduleLiveApply(); }
     onBrightnessChanged: { scheduleSessionSave(); scheduleLiveApply(); }
+    onLbEffectIdChanged: { syncCurrentLbEffectObj(); scheduleSessionSave(); scheduleLiveApply(); }
+    onLbColorChanged: { scheduleSessionSave(); scheduleLiveApply(); }
+    onLbBrightnessChanged: { scheduleSessionSave(); scheduleLiveApply(); }
+    onLbSpeedChanged: { scheduleSessionSave(); scheduleLiveApply(); }
+    onLbColorfulChanged: { scheduleSessionSave(); scheduleLiveApply(); }
     onBrushChanged: scheduleSessionSave()
     onClosing: {
         if (bridge.hasDevice && bridge.restoreSession) {
@@ -380,6 +445,7 @@ ApplicationWindow {
     }
 
     ListModel { id: effectsModel }
+    ListModel { id: lightBarEffectsModel }
 
     Timer { id: toastTimer; interval: win.toastTimeoutMs; onTriggered: win.toastText = "" }
     Timer { id: sessionSaveTimer; interval: win.sessionSaveDelayMs; onTriggered: bridge.saveSessionState(win.currentUiState()) }
@@ -389,7 +455,11 @@ ApplicationWindow {
         onTriggered: {
             if (bridge.hasDevice && !bridge.isOfflinePreview && win.activeMode === win.modeEffects
                     && win.transport === win.transportWired && bridge.liveApply && !win.busy) {
-                bridge.applyEffect(win.effectId, win.effectColor, win.brightness, win.speed, win.direction, win.colorful);
+                if (win.lbActive) {
+                    bridge.applyLightBar(win.lbEffectId, win.lbColor, win.lbBrightness, win.lbSpeed, win.lbColorful);
+                } else {
+                    bridge.applyEffect(win.effectId, win.effectColor, win.brightness, win.speed, win.direction, win.colorful);
+                }
             }
         }
     }
@@ -398,6 +468,7 @@ ApplicationWindow {
     Connections {
         target: bridge
         function onDeviceChanged() { win.reloadDeviceData(); }
+        function onLightBarChanged() { win.syncLightBarFromBridge(); }
         function onColorsReset(list) { win.keyColors = list; win.scheduleSessionSave(); }
         function onColorChanged(index, hex) {
             const updatedColors = win.keyColors.slice();
@@ -925,12 +996,32 @@ ApplicationWindow {
                         visible: win.activeMode === win.modeEffects
                         spacing: 14
 
+                        TabBar {
+                            id: effectsZoneBar
+                            Layout.fillWidth: true
+                            visible: bridge.hasLightBar
+                            currentIndex: win.editingLightBar ? 1 : 0
+                            onCurrentIndexChanged: win.editingLightBar = (currentIndex === 1)
+                            TabButton { text: "Keys" }
+                            TabButton { text: "Light bar" }
+                        }
+
                         ComboBox {
                             id: effectBox
                             Layout.fillWidth: true
+                            visible: !win.lbActive
                             textRole: "name"
                             model: effectsModel
                             onActivated: (idx) => { win.effectId = effectsModel.get(idx).id; }
+                        }
+
+                        ComboBox {
+                            id: lightBarEffectBox
+                            Layout.fillWidth: true
+                            visible: win.lbActive
+                            textRole: "name"
+                            model: lightBarEffectsModel
+                            onActivated: (idx) => { win.lbEffectId = lightBarEffectsModel.get(idx).id; }
                         }
 
                         // Colour selection: Rainbow swatch + solid swatches + custom picker
@@ -946,7 +1037,7 @@ ApplicationWindow {
                                 spacing: 8
                                 Rectangle {
                                     width: 28; height: 28; radius: Math.min(6, win.uiRadius)
-                                    color: win.fxIsRainbow ? "transparent" : win.effectColor
+                                    color: win.fxIsRainbow ? "transparent" : win.activeEffectColor
                                     border.color: win.colBorder; border.width: 1
                                     gradient: win.fxIsRainbow ? rainbowGrad : null
                                     Gradient {
@@ -962,12 +1053,12 @@ ApplicationWindow {
                                         anchors.fill: parent
                                         enabled: win.fxUsesColor
                                         cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
-                                        onClicked: { effectPicker.selectedColor = win.effectColor; effectPicker.open() }
+                                        onClicked: { effectPicker.selectedColor = win.activeEffectColor; effectPicker.open() }
                                     }
                                 }
                                 Label { text: "Colour"; Layout.fillWidth: true }
                                 Label {
-                                    text: win.fxIsRainbow ? "Rainbow" : win.effectColor
+                                    text: win.fxIsRainbow ? "Rainbow" : win.activeEffectColor
                                     color: win.colMuted
                                     font.family: win.fxIsRainbow ? "" : "monospace"
                                     font.pixelSize: 12
@@ -975,7 +1066,7 @@ ApplicationWindow {
                                 Button {
                                     text: "Pick…"
                                     enabled: win.fxUsesColor
-                                    onClicked: { effectPicker.selectedColor = win.effectColor; effectPicker.open() }
+                                    onClicked: { effectPicker.selectedColor = win.activeEffectColor; effectPicker.open() }
                                 }
                             }
 
@@ -1002,7 +1093,10 @@ ApplicationWindow {
                                         anchors.fill: parent
                                         hoverEnabled: true
                                         cursorShape: Qt.PointingHandCursor
-                                        onClicked: win.colorful = true
+                                        onClicked: {
+                                            if (win.lbActive) win.lbColorful = true;
+                                            else win.colorful = true;
+                                        }
                                     }
                                 }
 
@@ -1012,10 +1106,15 @@ ApplicationWindow {
                                         swatchColor: modelData
                                         enabled: win.fxUsesColor
                                         opacity: enabled ? 1.0 : 0.35
-                                        selected: !win.fxIsRainbow && win.effectColor.toLowerCase() === modelData.toLowerCase()
+                                        selected: !win.fxIsRainbow && win.activeEffectColor.toLowerCase() === modelData.toLowerCase()
                                         onPicked: {
-                                            win.colorful = false;
-                                            win.effectColor = modelData;
+                                            if (win.lbActive) {
+                                                win.lbColorful = false;
+                                                win.lbColor = modelData;
+                                            } else {
+                                                win.colorful = false;
+                                                win.effectColor = modelData;
+                                            }
                                         }
                                     }
                                 }
@@ -1027,13 +1126,17 @@ ApplicationWindow {
                             label: "Speed"
                             enabled: win.fxUsesSpeed
                             opacity: enabled ? 1.0 : 0.40
-                            value: win.speed
-                            onValuePicked: (rounded) => win.speed = rounded
+                            value: win.activeEffectSpeed
+                            onValuePicked: (rounded) => {
+                                if (win.lbActive) win.lbSpeed = rounded;
+                                else win.speed = rounded;
+                            }
                         }
 
                         RowLayout {
                             Layout.fillWidth: true
                             spacing: 10
+                            visible: !win.lbActive
                             enabled: win.fxUsesDirection
                             opacity: enabled ? 1.0 : 0.40
                             Label { text: "Direction"; Layout.preferredWidth: 68 }
@@ -1156,8 +1259,12 @@ ApplicationWindow {
                         label: "Brightness"
                         enabled: !(win.activeMode === win.modeEffects && win.fxIsOff)
                         opacity: enabled ? 1.0 : 0.40
-                        value: win.brightness
-                        onValuePicked: (rounded) => win.brightness = rounded
+                        maxValue: win.lbActive ? bridge.lightBarMaxBrightness : 5
+                        value: win.lbActive ? win.lbBrightness : win.brightness
+                        onValuePicked: (rounded) => {
+                            if (win.lbActive) win.lbBrightness = rounded;
+                            else win.brightness = rounded;
+                        }
                     }
 
                     Button {
@@ -1171,19 +1278,23 @@ ApplicationWindow {
                             : "Apply"
                         onClicked: {
                             if (win.activeMode === win.modePerKey) bridge.applyPerKey(win.brightness);
+                            else if (win.lbActive) bridge.applyLightBar(win.lbEffectId, win.lbColor, win.lbBrightness, win.lbSpeed, win.lbColorful);
                             else bridge.applyEffect(win.effectId, win.effectColor, win.brightness, win.speed, win.direction, win.colorful);
                         }
                     }
 
                     Button {
                         Layout.fillWidth: true
-                        visible: win.activeMode === win.modePerKey && bridge.hasReadBack
+                        visible: (win.activeMode === win.modePerKey && bridge.hasReadBack) || win.lbActive
                         icon.name: "download"
                         text: "Read from keyboard"
                         enabled: !win.busy && !bridge.isOfflinePreview && win.transport !== win.transportDongle
                         ToolTip.visible: hovered && !enabled
                         ToolTip.text: "Requires USB cable"
-                        onClicked: bridge.readKeys()
+                        onClicked: {
+                            if (win.lbActive) bridge.readLightBar();
+                            else bridge.readKeys();
+                        }
                     }
                 }
             }
@@ -1542,10 +1653,15 @@ ApplicationWindow {
     }
     ColorDialog {
         id: effectPicker
-        title: "Effect colour"
+        title: win.lbActive ? "Light bar colour" : "Effect colour"
         onAccepted: {
-            win.colorful = false;
-            win.effectColor = win.hexOf(selectedColor);
+            if (win.lbActive) {
+                win.lbColorful = false;
+                win.lbColor = win.hexOf(selectedColor);
+            } else {
+                win.colorful = false;
+                win.effectColor = win.hexOf(selectedColor);
+            }
         }
     }
 
@@ -1569,13 +1685,14 @@ ApplicationWindow {
         id: levelRow
         property string label
         property int value
+        property int maxValue: 5
         signal valuePicked(int newValue)
         Layout.fillWidth: true
         spacing: 10
         Label { text: levelRow.label; Layout.preferredWidth: 68 }
         Slider {
             Layout.fillWidth: true
-            from: 0; to: 5; stepSize: 1; snapMode: Slider.SnapAlways
+            from: 0; to: levelRow.maxValue; stepSize: 1; snapMode: Slider.SnapAlways
             value: levelRow.value
             onMoved: levelRow.valuePicked(Math.round(value))
         }

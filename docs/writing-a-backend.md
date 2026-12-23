@@ -9,6 +9,7 @@ The UI enables tabs and controls based on the capabilities reported by the activ
 
 - `hasPerKeyRgb`: shows the Per-key tab
 - `hasEffects`: shows the Effects tab (with live preview)
+- `hasLightBar`: shows the Keys / Light bar switcher inside the Effects tab
 - `hasKeymap`: shows the Keymap tab (layer selector and keycode picker)
 - `hasReadBack`: shows Read from keyboard in Per-key mode
 - `hasBattery`: shows battery percentage and refresh button in the header
@@ -56,7 +57,9 @@ In `linux-keyboard-presets/drivers/common/driver_rpc.hpp`, `lk_rpc` provides a z
 | `readBattery` | If `hasBattery` | Returns `{ battery: int }` (`-1` if unavailable) |
 | `applyPerKey` | If `hasPerKeyRgb` | Params: `{ colors: [[r,g,b], ...], brightness }` |
 | `readPerKey` | If `hasReadBack` | Returns `{ colors: [[r,g,b], ...] }` |
-| `applyEffect` | If `hasEffects` | Params: `{ effectId, color: [r,g,b], brightness, speed, direction, colorful }` |
+| `apply_effect` | If `hasEffects` | Params: `{ effectId, color: [r,g,b], brightness, speed, direction, colorful }` |
+| `light_bar_effects` | If `hasLightBar` | Returns array of `EffectSpec` for the secondary light bar |
+| `read_light_bar` / `apply_light_bar` | If `hasLightBar` | Read/apply light bar state (`effectId, color, brightness, speed, colorful`) |
 | `readActuationAll` / `applyActuation` | If `hasActuation` | Hall-Effect actuation, rapid trigger, and deadzone |
 | `pollLiveTravel` / `stopLiveTravel` | If `hasLiveTravel` | Live per-key travel depth in mm |
 | `readSocdPairs` / `setSocdPair` / `removeSocdKey` | If `hasSocd` | SOCD / Snap Tap pairs |

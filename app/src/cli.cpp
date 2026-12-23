@@ -86,6 +86,7 @@ void printUsage() {
         "  watch               Stay running and auto-sync whenever the system theme changes\n"
         "  color <color>       Set per-key color (rrggbb, '#rrggbb', or system / system-secondary)\n"
         "  effect <name|id>    Apply a built-in lighting effect (or --list to inspect effects)\n"
+        "  lightbar <name|id>  Control the secondary light bar (or --list / --read)\n"
         "  off                 Turn keyboard lighting off\n"
         "  status              Show connected keyboard, battery, and detected system palette\n"
         "  help                Show this help message\n"
@@ -126,6 +127,7 @@ struct ParsedArgs {
     std::optional<int> direction;
     bool colorful = false;
     bool listEffects = false;
+    bool readOnly = false;
     bool json = false;
     bool help = false;
     QString error;
@@ -166,6 +168,8 @@ ParsedArgs parseArgs(const QStringList &argv) {
             args.colorful = true;
         } else if (tok == QLatin1String("--list")) {
             args.listEffects = true;
+        } else if (tok == QLatin1String("--read")) {
+            args.readOnly = true;
         } else if (tok == QLatin1String("--device") || tok == QLatin1String("-d")) {
             args.deviceId = requireValue(tok);
         } else if (tok == QLatin1String("--style") || tok == QLatin1String("-s")) {
@@ -254,6 +258,7 @@ int runStatusCommand(const ParsedArgs &args) {
         devObj[QStringLiteral("battery")] = battery;
         devObj[QStringLiteral("hasPerKeyRgb")] = info.caps.hasPerKeyRgb;
         devObj[QStringLiteral("hasEffects")] = info.caps.hasEffects;
+        devObj[QStringLiteral("hasLightBar")] = info.caps.hasLightBar;
         devObj[QStringLiteral("maxBrightness")] = info.caps.maxBrightness;
         root[QStringLiteral("device")] = devObj;
     } else {
@@ -492,6 +497,88 @@ int runEffectCommand(const ParsedArgs &args) {
     return 0;
 }
 
+int runLightBarCommand(const ParsedArgs &args) {
+    auto backend = discoverHeadlessBackend(args.deviceId);
+    if (!backend) {
+        printErr(QStringLiteral("No supported keyboard detected"));
+        return 1;
+    }
+
+    const DeviceInfo info = backend->info();
+    if (!info.caps.hasLightBar) {
+        printErr(QStringLiteral("Keyboard does not support light bar control"));
+        return 1;
+    }
+
+    if (args.listEffects) {
+        if (args.json) {
+            QJsonArray arr;
+            for (const EffectSpec &e : backend->lightBarEffects()) {
+                QJsonObject obj;
+                obj[QStringLiteral("id")] = e.id;
+                obj[QStringLiteral("name")] = QString::fromStdString(e.name);
+                obj[QStringLiteral("usesSpeed")] = e.usesSpeed;
+                arr.append(obj);
+            }
+            printOut(QString::fromUtf8(QJsonDocument(arr).toJson(QJsonDocument::Indented)).trimmed());
+            return 0;
+        }
+        for (const EffectSpec &e : backend->lightBarEffects()) {
+            printOut(QStringLiteral("  %1\t%2").arg(e.id, 3).arg(QString::fromStdString(e.name)));
+        }
+        return 0;
+    }
+
+    if (args.readOnly) {
+        const LightBarState st = backend->readLightBar();
+        if (args.json) {
+            QJsonObject obj;
+            obj[QStringLiteral("effectId")] = st.effectId;
+            obj[QStringLiteral("color")] = toHexString(st.color);
+            obj[QStringLiteral("brightness")] = st.brightness;
+            obj[QStringLiteral("speed")] = st.speed;
+            obj[QStringLiteral("colorful")] = st.colorful;
+            printOut(QString::fromUtf8(QJsonDocument(obj).toJson(QJsonDocument::Indented)).trimmed());
+            return 0;
+        }
+        printOut(QStringLiteral("Light bar: effect #%1 · color %2 · brightness %3 · speed %4%5")
+                     .arg(st.effectId)
+                     .arg(toHexString(st.color))
+                     .arg(st.brightness)
+                     .arg(st.speed)
+                     .arg(st.colorful ? QStringLiteral(" · multicolor") : QString()));
+        return 0;
+    }
+
+    if (args.positionals.isEmpty()) {
+        printErr(QStringLiteral("Usage: linux-keyboards lightbar <name|id|--list|--read> [--color <hex|system>] [--brightness N] [--speed N] [--colorful]"));
+        return 2;
+    }
+
+    const int effectId = findEffectId(backend->lightBarEffects(), args.positionals.first());
+    if (effectId < 0) {
+        printErr(QStringLiteral("Unknown light bar effect '%1'. Run 'linux-keyboards lightbar --list' to see available effects.")
+                     .arg(args.positionals.first()));
+        return 2;
+    }
+
+    const SystemPalette palette = resolveSystemPalette();
+    Rgb color = toRgb(palette.accent);
+    if (!args.colorToken.isEmpty() && !resolveColorToken(args.colorToken, palette, color)) {
+        printErr(QStringLiteral("Invalid --color '%1'").arg(args.colorToken));
+        return 2;
+    }
+
+    const int maxBri = std::max(1, info.caps.lightBarMaxBrightness);
+    const int maxSpd = std::max(1, info.caps.lightBarMaxSpeed);
+    const int brightness = std::clamp(args.brightness.value_or(maxBri), 0, maxBri);
+    const int speed = std::clamp(args.speed.value_or(3), 1, maxSpd);
+    backend->applyLightBar(effectId, color, brightness, speed, args.colorful);
+    printOut(QStringLiteral("Applied light bar effect #%1 (color %2, brightness %3, speed %4)")
+                 .arg(effectId).arg(toHexString(color)).arg(brightness).arg(speed));
+    return 0;
+}
+
 int runOffCommand(const ParsedArgs &args) {
     auto backend = discoverHeadlessBackend(args.deviceId);
     if (!backend) {
@@ -511,6 +598,9 @@ int runOffCommand(const ParsedArgs &args) {
                 st.brightness = 0;
                 publishExternalLightingState(st);
                 backend->applyEffect(e.id, Rgb{0, 0, 0}, 0, 1, 0, false);
+                if (info.caps.hasLightBar) {
+                    try { backend->applyLightBar(0, Rgb{0, 0, 0}, 0, 1, false); } catch (...) {}
+                }
                 printOut(QStringLiteral("Keyboard lighting turned off"));
                 return 0;
             }
@@ -704,10 +794,10 @@ bool isCliInvocation(int argc, char **argv) {
     static const QSet<QString> kCliCommands = {
         QStringLiteral("sync"),      QStringLiteral("watch"),
         QStringLiteral("color"),     QStringLiteral("effect"),
-        QStringLiteral("off"),       QStringLiteral("status"),
-        QStringLiteral("help"),      QStringLiteral("-h"),
-        QStringLiteral("--help"),    QStringLiteral("-v"),
-        QStringLiteral("--version"),
+        QStringLiteral("lightbar"),  QStringLiteral("off"),
+        QStringLiteral("status"),    QStringLiteral("help"),
+        QStringLiteral("-h"),        QStringLiteral("--help"),
+        QStringLiteral("-v"),        QStringLiteral("--version"),
     };
     return kCliCommands.contains(first);
 }
@@ -737,6 +827,7 @@ int runCli(int argc, char **argv) {
         if (args.command == QLatin1String("status")) return runStatusCommand(args);
         if (args.command == QLatin1String("color")) return runColorCommand(args);
         if (args.command == QLatin1String("effect")) return runEffectCommand(args);
+        if (args.command == QLatin1String("lightbar")) return runLightBarCommand(args);
         if (args.command == QLatin1String("off")) return runOffCommand(args);
         if (args.command == QLatin1String("sync")) return runSyncCommand(args);
         if (args.command == QLatin1String("watch")) return runWatchCommand(args, app);

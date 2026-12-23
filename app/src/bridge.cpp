@@ -828,6 +828,9 @@ void Bridge::activateBackend(g70::KeyboardBackend *backend, bool offline) {
             readDeviceSettings();
         }
     }
+    if (!offline && info_.caps.hasLightBar) {
+        readLightBar();
+    }
     if (!offline && themeSync_.enabled && (info_.caps.hasPerKeyRgb || info_.caps.hasEffects)) {
         syncWithSystemTheme();
     } else if (!offline && info_.caps.hasReadBack && info_.caps.hasPerKeyRgb) {
@@ -1391,6 +1394,51 @@ QVariantList Bridge::effects() const {
     return out;
 }
 
+QVariantList Bridge::lightBarEffects() const {
+    QVariantList out;
+    if (!active_ || !info_.caps.hasLightBar) return out;
+    const auto &list = active_->lightBarEffects();
+    if (!list.empty()) {
+        for (const auto &e : list) {
+            QVariantMap m;
+            m.insert(QStringLiteral("id"), e.id);
+            m.insert(QStringLiteral("name"), QString::fromStdString(e.name));
+            m.insert(QStringLiteral("isOff"), e.isOff);
+            m.insert(QStringLiteral("alwaysRainbow"), e.alwaysRainbow);
+            m.insert(QStringLiteral("usesSpeed"), e.usesSpeed);
+            m.insert(QStringLiteral("usesDirection"), e.usesDirection);
+            m.insert(QStringLiteral("isReactive"), e.isReactive);
+            m.insert(QStringLiteral("hasPreview"), false);
+            out << m;
+        }
+        return out;
+    }
+    if (offlinePreview_) {
+        struct FallbackEff { int id; const char *name; bool isOff, rainbow, spd; };
+        static const FallbackEff kFallback[] = {
+            {0, "Off",            true,  false, false},
+            {1, "Flowing Stream", false, false, true},
+            {2, "Color Cycle",    false, true,  true},
+            {3, "Static",         false, false, false},
+            {4, "Breathing",      false, false, true},
+            {5, "Bounce",         false, false, true},
+        };
+        for (const auto &e : kFallback) {
+            QVariantMap m;
+            m.insert(QStringLiteral("id"), e.id);
+            m.insert(QStringLiteral("name"), QString::fromLatin1(e.name));
+            m.insert(QStringLiteral("isOff"), e.isOff);
+            m.insert(QStringLiteral("alwaysRainbow"), e.rainbow);
+            m.insert(QStringLiteral("usesSpeed"), e.spd);
+            m.insert(QStringLiteral("usesDirection"), false);
+            m.insert(QStringLiteral("isReactive"), false);
+            m.insert(QStringLiteral("hasPreview"), false);
+            out << m;
+        }
+    }
+    return out;
+}
+
 QVariantList Bridge::commonKeycodes() const {
     QVariantList out;
     for (const auto &kv : g70::ViaBackend::commonKeycodes()) {
@@ -1604,6 +1652,40 @@ void Bridge::applyEffect(int effect, const QString &hexColor, int brightness, in
         if (!dev || off) throw g70::DeviceError("Connect keyboard to apply effect");
         dev->applyEffect(effect, rgb, brightness, speed, direction, colorful);
         return QStringLiteral("Effect applied");
+    });
+}
+
+void Bridge::readLightBar() {
+    auto *dev = active_;
+    const bool off = offlinePreview_;
+    if (!dev || off || !info_.caps.hasLightBar) return;
+    submit(QStringLiteral("read_light_bar"), [this, dev]() -> QString {
+        const auto st = dev->readLightBar();
+        onMain(this, [this, st] {
+            lightBar_ = st;
+            emit lightBarChanged();
+        });
+        return QStringLiteral("Light bar settings loaded");
+    });
+}
+
+void Bridge::applyLightBar(int effect, const QString &hexColor, int brightness, int speed, bool colorful) {
+    g70::Rgb rgb{255, 255, 255};
+    fromHex(hexColor, rgb);
+    auto *dev = active_;
+    const bool off = offlinePreview_;
+    submit(QStringLiteral("light_bar"), [this, dev, off, effect, rgb, brightness, speed, colorful]() -> QString {
+        if (!dev || off) throw g70::DeviceError("Connect keyboard to apply light bar");
+        dev->applyLightBar(effect, rgb, brightness, speed, colorful);
+        onMain(this, [this, effect, rgb, brightness, speed, colorful] {
+            lightBar_.effectId = effect;
+            lightBar_.color = rgb;
+            lightBar_.brightness = brightness;
+            lightBar_.speed = speed;
+            lightBar_.colorful = colorful;
+            emit lightBarChanged();
+        });
+        return QStringLiteral("Light bar applied");
     });
 }
 
