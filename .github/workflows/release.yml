@@ -51,7 +51,7 @@ jobs:
             BODY=""
           else
             TAG="nightly"
-            PKGVER="0.1.0.${BUILD_STAMP}"
+            PKGVER="0.1.0.${BUILD_STAMP}.r${SHORT_SHA}"
             NAME="Nightly Build"
             PRERELEASE="true"
             MAKE_LATEST="false"
