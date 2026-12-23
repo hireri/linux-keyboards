@@ -148,6 +148,7 @@ Bridge::Bridge(QObject *parent)
     });
 
     migrateLegacyCachedPresets();
+    migrateLegacyCachedDrivers();
     updatePresetsWatcher();
     updateThemeSyncWatcher();
     updateExternalStateWatcher();
@@ -184,6 +185,58 @@ void Bridge::migrateLegacyCachedPresets() {
             if (marker.open(QIODevice::WriteOnly | QIODevice::Truncate)) marker.write("1");
             QDir(srcDir).removeRecursively();
         }
+    }
+}
+
+void Bridge::migrateLegacyCachedDrivers() {
+    const QString legacyDirPath = g70::DefinitionFetcher::cachedDriversDir();
+    QDir legacyDir(legacyDirPath);
+    if (!legacyDir.exists()) return;
+
+    const QString destDirPath = g70::DefinitionFetcher::installedDriversDir();
+    const QString prefix = QStringLiteral("lk-driver-");
+    const QFileInfoList entries = legacyDir.entryInfoList(QDir::Files | QDir::NoDotAndDotDot);
+    for (const QFileInfo &fi : entries) {
+        const QString name = fi.fileName();
+        if (name == QLatin1String("drivers.json")) {
+            const QString newManifest = g70::DefinitionFetcher::cacheRoot() + QStringLiteral("/drivers.json");
+            if (!QFileInfo::exists(newManifest)) {
+                QFile::rename(fi.absoluteFilePath(), newManifest);
+            } else {
+                QFile::remove(fi.absoluteFilePath());
+            }
+            continue;
+        }
+        if (!name.startsWith(prefix) || name.endsWith(QStringLiteral(".tmp"))) continue;
+
+        QString backend = name.mid(prefix.size());
+        if (backend.endsWith(QStringLiteral(".exe"), Qt::CaseInsensitive)) {
+            backend.chop(4);
+        }
+
+        const QString dstPath = destDirPath + QLatin1Char('/') + name;
+        if (QFileInfo::exists(dstPath)) {
+            // Keep existing local driver in ~/.local/share/linux-keyboards/drivers/ and drop stale cache duplicate.
+            // If a recorded approval hash belongs to the old cached copy and doesn't match the kept binary, clear it.
+            if (g70::DefinitionFetcher::hasApprovedDriver(backend) &&
+                !g70::DefinitionFetcher::verifyApprovedDriver(backend, dstPath)) {
+                QSettings().remove(QStringLiteral("drivers/approvedSha256/") + backend);
+            }
+            QFile::remove(fi.absoluteFilePath());
+            continue;
+        }
+
+        if (QFile::rename(fi.absoluteFilePath(), dstPath) ||
+            (QFile::copy(fi.absoluteFilePath(), dstPath) && QFile::remove(fi.absoluteFilePath()))) {
+            QFile::setPermissions(dstPath,
+                QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner |
+                QFileDevice::ReadGroup | QFileDevice::ExeGroup |
+                QFileDevice::ReadOther | QFileDevice::ExeOther);
+        }
+    }
+
+    if (legacyDir.entryList(QDir::NoDotAndDotDot | QDir::AllEntries).isEmpty()) {
+        legacyDir.rmdir(legacyDirPath);
     }
 }
 
@@ -246,6 +299,10 @@ void Bridge::updatePresetsWatcher() {
     const QString dir = keyboardsDir();
     QDir().mkpath(dir);
     presetsWatcher_.addPath(dir);
+    const QString driversDir = g70::DefinitionFetcher::installedDriversDir();
+    if (!driversDir.isEmpty() && driversDir != dir) {
+        presetsWatcher_.addPath(driversDir);
+    }
 }
 
 void Bridge::setLiveApply(bool v) {
@@ -997,17 +1054,23 @@ bool Bridge::removeDriver(const QString &backend) {
 
     const std::string stdKey = key.toStdString();
 #ifdef _WIN32
-    const QString binPath = g70::DefinitionFetcher::cachedDriversDir() + QStringLiteral("/lk-driver-") + key + QStringLiteral(".exe");
+    const QString fileName = QStringLiteral("/lk-driver-") + key + QStringLiteral(".exe");
 #else
-    const QString binPath = g70::DefinitionFetcher::cachedDriversDir() + QStringLiteral("/lk-driver-") + key;
+    const QString fileName = QStringLiteral("/lk-driver-") + key;
 #endif
-    if (!QFileInfo::exists(binPath)) return false;
+    const QString installedPath = g70::DefinitionFetcher::installedDriversDir() + fileName;
+    const QString legacyPath = g70::DefinitionFetcher::cachedDriversDir() + fileName;
+    const bool hasInstalled = QFileInfo::exists(installedPath);
+    const bool hasLegacy = QFileInfo::exists(legacyPath);
+    if (!hasInstalled && !hasLegacy) return false;
 
     if (active_ && info_.backend == stdKey && !offlinePreview_) {
         clearBackend();
     }
 
-    const bool removed = QFile::remove(binPath);
+    bool removed = false;
+    if (hasInstalled) removed = QFile::remove(installedPath) || removed;
+    if (hasLegacy) removed = QFile::remove(legacyPath) || removed;
     if (!removed) return false;
 
     QSettings().remove(QStringLiteral("drivers/approvedSha256/") + key);
@@ -1036,7 +1099,7 @@ bool Bridge::removeDriver(const QString &backend) {
 }
 
 void Bridge::openDriversFolder() const {
-    const QString dir = g70::DefinitionFetcher::cachedDriversDir();
+    const QString dir = g70::DefinitionFetcher::installedDriversDir();
     QDir().mkpath(dir);
     QDesktopServices::openUrl(QUrl::fromLocalFile(dir));
 }

@@ -29,6 +29,7 @@ public:
     static QString cacheRoot();
     static QString cachedViaDir();
     static QString cachedPresetsDir();
+    static QString installedDriversDir();
     static QString cachedDriversDir();
 
     // Returns local file path to cached VIA JSON for (vid, pid), downloading once from
@@ -54,14 +55,17 @@ public:
                                              const QString &repoRawBaseUrl,
                                              bool forceRefresh = false);
 
-    // Downloads a driver binary, verifies HTTPS origin, ELF64 x86_64 header, and SHA-256
-    // against info.sha256, records the approved hash, chmods +x, and installs into cachedDriversDir().
+    // Downloads a driver binary, verifies HTTPS origin, host binary header, and SHA-256
+    // against info.sha256, records the approved hash, chmods +x, and installs into installedDriversDir().
     static QString downloadDriverBinary(const DriverReleaseInfo &info,
                                         QString *errorOut = nullptr,
                                         const ProgressCallback &progressCb = {},
                                         const std::atomic<bool> *cancelFlag = nullptr);
 
-    // Re-verifies a cached driver binary's SHA-256 against the user-approved hash stored in QSettings.
+    // Returns true if a user-approved SHA-256 hash is recorded for `backend` in QSettings.
+    static bool hasApprovedDriver(const QString &backend);
+
+    // Re-verifies a downloaded driver binary's SHA-256 against the user-approved hash stored in QSettings.
     static bool verifyApprovedDriver(const QString &backend, const QString &binaryPath);
 };
 

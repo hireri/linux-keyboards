@@ -96,7 +96,7 @@ Drivers must not rely on network access or writing to `$HOME`.
    cmake -S linux-keyboard-presets/drivers -B linux-keyboard-presets/drivers/build -DCMAKE_BUILD_TYPE=Release
    cmake --build linux-keyboard-presets/drivers/build -j"$(nproc)"
    ```
-   `ProcessBackend::findDriverBinary()` automatically checks the sibling `../linux-keyboard-presets/drivers/build` directory during development, as well as `~/.local/share/linux-keyboards/drivers/` and `~/.cache/linux-keyboards/drivers/`.
+   `ProcessBackend::findDriverBinary()` automatically checks the sibling `../linux-keyboard-presets/drivers/build` directory during development, as well as `~/.local/share/linux-keyboards/drivers/`.
 5. Run the app (optionally with `LINUX_KEYBOARDS_FORCE_GENERIC=1 ./run.sh` to test without an art pack).
 
 ---

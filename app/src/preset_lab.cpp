@@ -247,7 +247,7 @@ QVariantList PresetLabService::installedPresets(const QString &keyboardsDir) {
 
 QVariantList PresetLabService::installedDrivers() {
     QVariantList list;
-    const QDir driversDir(DefinitionFetcher::cachedDriversDir());
+    const QDir driversDir(DefinitionFetcher::installedDriversDir());
     if (!driversDir.exists()) return list;
 
     const QString prefix = QStringLiteral("lk-driver-");

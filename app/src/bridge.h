@@ -363,6 +363,7 @@ private:
     g70::KeyboardBackend *probeAnyBackend();
     QStringList presetsSearchRoots() const;
     void migrateLegacyCachedPresets();
+    void migrateLegacyCachedDrivers();
     void setProgress(const QString &message, double progress = -1.0);
     void setPresetDownload(bool active, double progress = -1.0);
     void setPendingDriver(const QVariantMap &info);

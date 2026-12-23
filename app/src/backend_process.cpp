@@ -192,9 +192,11 @@ QJsonArray rgbToJson(const Rgb &c) {
 
 QStringList driverSearchDirs() {
     QStringList dirs;
-    dirs << QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation)
-            + QStringLiteral("/linux-keyboards/drivers");
-    dirs << DefinitionFetcher::cachedDriversDir();
+    dirs << DefinitionFetcher::installedDriversDir();
+    const QString legacyCached = DefinitionFetcher::cachedDriversDir();
+    if (QDir(legacyCached).exists()) {
+        dirs << legacyCached;
+    }
     const QString appDir = QCoreApplication::applicationDirPath();
     dirs << QDir::cleanPath(appDir + QStringLiteral("/../../../linux-keyboard-presets/drivers/build"));
     dirs << QDir::cleanPath(appDir + QStringLiteral("/../../linux-keyboard-presets/drivers/build"));
@@ -336,11 +338,16 @@ bool ProcessBackend::ensureRunning() {
     binaryPath_ = findDriverBinary(backendName_);
     if (binaryPath_.isEmpty()) return false;
 
-    // Launch-time integrity check: if running a downloaded driver from cachedDriversDir(),
-    // re-verify its SHA-256 against the user-approved hash before spawning it.
+    // Launch-time integrity check: re-verify SHA-256 against the user-approved hash
+    // for downloaded drivers (and any legacy cached driver) before spawning.
+    const QString qBackend = QString::fromStdString(backendName_);
+    const QString installedDir = DefinitionFetcher::installedDriversDir();
     const QString cachedDir = DefinitionFetcher::cachedDriversDir();
-    if (binaryPath_.startsWith(cachedDir + QLatin1Char('/'))) {
-        if (!DefinitionFetcher::verifyApprovedDriver(QString::fromStdString(backendName_), binaryPath_)) {
+    const bool inLegacyCache = binaryPath_.startsWith(cachedDir + QLatin1Char('/'));
+    const bool inInstalledWithApproval = binaryPath_.startsWith(installedDir + QLatin1Char('/'))
+                                      && DefinitionFetcher::hasApprovedDriver(qBackend);
+    if (inLegacyCache || inInstalledWithApproval) {
+        if (!DefinitionFetcher::verifyApprovedDriver(qBackend, binaryPath_)) {
             return false;
         }
     }

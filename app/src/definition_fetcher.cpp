@@ -115,10 +115,15 @@ QString DefinitionFetcher::cachedPresetsDir() {
     return dir;
 }
 
-QString DefinitionFetcher::cachedDriversDir() {
-    const QString dir = cacheRoot() + QStringLiteral("/drivers");
+QString DefinitionFetcher::installedDriversDir() {
+    const QString dir = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation)
+                      + QStringLiteral("/linux-keyboards/drivers");
     QDir().mkpath(dir);
     return dir;
+}
+
+QString DefinitionFetcher::cachedDriversDir() {
+    return cacheRoot() + QStringLiteral("/drivers");
 }
 
 QString DefinitionFetcher::fetchViaDefinition(uint16_t vid, uint16_t pid, bool forceRefresh) {
@@ -377,7 +382,7 @@ DriverReleaseInfo DefinitionFetcher::fetchDriverInfo(const QString &backend,
     const QString key = backend.trimmed().toLower();
     if (key.isEmpty()) return {};
 
-    const QString manifestPath = cachedDriversDir() + QStringLiteral("/drivers.json");
+    const QString manifestPath = cacheRoot() + QStringLiteral("/drivers.json");
     QByteArray body;
     bool loadedFromCache = false;
     if (!forceRefresh && QFileInfo::exists(manifestPath)) {
@@ -468,9 +473,9 @@ QString DefinitionFetcher::downloadDriverBinary(const DriverReleaseInfo &info,
     }
 
 #ifdef _WIN32
-    const QString destPath = cachedDriversDir() + QStringLiteral("/lk-driver-") + info.backend + QStringLiteral(".exe");
+    const QString destPath = installedDriversDir() + QStringLiteral("/lk-driver-") + info.backend + QStringLiteral(".exe");
 #else
-    const QString destPath = cachedDriversDir() + QStringLiteral("/lk-driver-") + info.backend;
+    const QString destPath = installedDriversDir() + QStringLiteral("/lk-driver-") + info.backend;
 #endif
     if (!writeAtomically(destPath, data)) {
         if (errorOut) *errorOut = QStringLiteral("Failed to write driver binary to %1").arg(destPath);
@@ -484,6 +489,13 @@ QString DefinitionFetcher::downloadDriverBinary(const DriverReleaseInfo &info,
     // Record user-approved SHA-256 so ProcessBackend re-verifies before every launch
     QSettings().setValue(QStringLiteral("drivers/approvedSha256/") + info.backend, actualSha);
     return destPath;
+}
+
+bool DefinitionFetcher::hasApprovedDriver(const QString &backend) {
+    const QString key = backend.trimmed().toLower();
+    if (key.isEmpty()) return false;
+    const QString expected = QSettings().value(QStringLiteral("drivers/approvedSha256/") + key).toString().trimmed();
+    return expected.size() == 64;
 }
 
 bool DefinitionFetcher::verifyApprovedDriver(const QString &backend, const QString &binaryPath) {
