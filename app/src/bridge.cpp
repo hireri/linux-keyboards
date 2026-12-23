@@ -600,13 +600,15 @@ void Bridge::approveDriverInstall(const QString &backend) {
     if (key.empty()) return;
     const QString qBackend = QString::fromStdString(key);
     const QString repoUrl = presetsRepoUrl_;
+    const QString customDir = customPresetsDir_;
+    const QString destRoot = keyboardsDir();
 
     driverInstalling_ = true;
     driverInstallError_.clear();
     cancelDriverDownload_.store(false);
     emit driverInstallStateChanged();
 
-    submit(QStringLiteral("install_driver"), [this, key, qBackend, repoUrl]() -> QString {
+    submit(QStringLiteral("install_driver"), [this, key, qBackend, repoUrl, customDir, destRoot]() -> QString {
         setProgress(QStringLiteral("Fetching driver metadata…"), -1.0);
         g70::DriverReleaseInfo info;
         {
@@ -646,7 +648,17 @@ void Bridge::approveDriverInstall(const QString &backend) {
             throw g70::DeviceError(msg.toStdString());
         }
 
-        setProgress(QStringLiteral("Verifying SHA-256 checksum & connecting…"), 1.0);
+        setProgress(QStringLiteral("Verifying SHA-256 checksum…"), 1.0);
+        if (!repoUrl.isEmpty()) {
+            const auto candidates = g70::discoverBackendCandidates(customDir, repoUrl);
+            for (const auto &cand : candidates) {
+                if (cand.backend == key && cand.presetDir.isEmpty()) {
+                    setProgress(QStringLiteral("Downloading preset for %1…").arg(cand.boardName), -1.0);
+                    g70::DefinitionFetcher::fetchRemotePreset(cand.deviceId, repoUrl, false, destRoot);
+                }
+            }
+        }
+        setProgress(QStringLiteral("Connecting…"), 1.0);
         {
             std::lock_guard<std::mutex> lk(mu_);
             dismissedDrivers_.erase(key);
@@ -1412,12 +1424,23 @@ g70::KeyboardBackend *Bridge::probeAnyBackend() {
 
         // If the external driver binary is available locally, run/probe it
         if (!g70::ProcessBackend::findDriverBinary(backend).isEmpty()) {
-            const std::string probeKey = backend + "|" + presetDir.toStdString();
+            QString resolvedPresetDir = presetDir;
+            // Preset-driven backends (e.g. bytetech_he) need manifest.json/layout.json
+            // on disk before their driver can match the device in probe().
+            if (resolvedPresetDir.isEmpty() && !presetsRepoUrl_.isEmpty()) {
+                resolvedPresetDir = g70::DefinitionFetcher::fetchRemotePreset(
+                    id, presetsRepoUrl_, false, keyboardsDir());
+                if (!resolvedPresetDir.isEmpty()) {
+                    onMain(this, [this] { emit presetsFolderChanged(); });
+                }
+            }
+
+            const std::string probeKey = backend + "|" + resolvedPresetDir.toStdString();
             if (!probedKeys.insert(probeKey).second) continue;
 
             auto &slot = processBackends_[backend];
             if (!slot) slot = std::make_unique<g70::ProcessBackend>(backend);
-            slot->setPresetsContext(presetDir, roots);
+            slot->setPresetsContext(resolvedPresetDir, roots);
             if (slot->probe()) {
                 setPendingDriver({});
                 return slot.get();
